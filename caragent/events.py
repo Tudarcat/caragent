@@ -100,6 +100,10 @@ class Event:
         return Event("error", {"message": message, "detail": detail, "hint": hint})
 
     @staticmethod
+    def limit(rounds: int, max_rounds: int) -> "Event":
+        """单轮工具轮数用尽（不是等确认，是这一轮主动收尾）。"""
+        return Event("limit", {"rounds": rounds, "max_rounds": max_rounds})
+
     def done(ok: bool = True, reason: str = "") -> "Event":
         return Event("done", {"ok": ok, "reason": reason})
 

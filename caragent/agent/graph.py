@@ -19,7 +19,7 @@ import logging
 import time
 from typing import Annotated, Any, TypedDict
 
-from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -43,6 +43,19 @@ def _last_ai(messages: list[AnyMessage]) -> AIMessage | None:
     return None
 
 
+def _rounds_this_turn(messages: list) -> int:
+    """统计本轮（最后一条人类消息之后）的工具调用轮数。"""
+    last_human = -1
+    for i, m in enumerate(messages):
+        if isinstance(m, HumanMessage):
+            last_human = i
+    return sum(
+        1
+        for m in messages[last_human + 1:]
+        if isinstance(m, AIMessage) and getattr(m, "tool_calls", None)
+    )
+
+
 def build_graph(ctx: ToolContext, llm, tools: list[BaseTool], cfg: AppConfig):
     """返回编译后的 StateGraph。每个会话独立一份（工具闭包绑定了 ctx）。"""
     llm_with_tools = llm.bind_tools(tools)
@@ -53,15 +66,20 @@ def build_graph(ctx: ToolContext, llm, tools: list[BaseTool], cfg: AppConfig):
     # ---------------- agent 节点 ----------------
     async def agent_node(state: AgentState) -> dict:
         msgs = [system, *state["messages"]]
-        rounds = sum(1 for m in state["messages"] if isinstance(m, AIMessage) and m.tool_calls)
+        # 只统计"本轮"（最后一条人类消息之后）——否则整段会话累计到上限后
+        # 每一句话都会立刻被拦下，agent 再也动不了。
+        rounds = _rounds_this_turn(state["messages"])
         if rounds >= max_rounds:
             note = AIMessage(
                 content=(
-                    f"（已连续执行 {rounds} 轮工具调用，达到上限 {max_rounds}，先停在这里。"
-                    "请操作员确认后再说下一步。）"
-                )
+                    f"（这一轮已经连续调了 {rounds} 次工具，到上限了，我先停住不动。"
+                    "这不是在等你确认某个动作——是这一轮做完了。回复「继续」我就接着做。）"
+                ),
+                # 记到消息上，刷新页面后历史回放也能重建"继续"按钮
+                additional_kwargs={"round_limit": rounds, "round_limit_max": max_rounds},
             )
             await ctx.emit(Event.assistant(str(note.content)))
+            await ctx.emit(Event.limit(rounds, max_rounds))
             return {"messages": [note]}
 
         if ctx.cancelled():

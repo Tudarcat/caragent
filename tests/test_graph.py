@@ -9,7 +9,7 @@ import asyncio
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import PrivateAttr
 
@@ -86,7 +86,35 @@ async def test_max_rounds_guard(ctx, fake_cfg):
     )
     ai_msgs = [m for m in out["messages"] if isinstance(m, AIMessage)]
     assert len(ai_msgs) <= cfg.llm.max_rounds + 1
-    assert "达到上限" in str(out["messages"][-1].content)
+    assert "到上限了" in str(out["messages"][-1].content)
+    # 必须明确告诉用户"不是等确认"
+    assert "不是在等你确认" in str(out["messages"][-1].content)
+
+
+async def test_round_limit_counts_per_turn_not_whole_session(ctx, fake_cfg):
+    """历史上已经用过很多轮，不应该让下面每一句话都被拦死（旧的真实 bug）。"""
+    cfg = fake_cfg
+    cfg.llm.max_rounds = 3
+    tools = make_tools(ctx)
+    model = AlwaysToolModel(tool_name="car_state", tool_args={})
+    g = build_graph(ctx, model, tools, cfg)
+
+    # 伪造一段"上几轮已经调了 10 次工具"的历史
+    history = []
+    for _ in range(5):
+        history.append(HumanMessage("上一轮"))
+        history.append(AIMessage(content="", tool_calls=[{"id": "c1", "name": "car_state", "args": {}}]))
+        history.append(AIMessage(content="", tool_calls=[{"id": "c2", "name": "car_state", "args": {}}]))
+        history.append(ToolMessage(content="ok", tool_call_id="c2", name="car_state"))
+    out = await asyncio.wait_for(
+        g.ainvoke({"messages": [*history, HumanMessage("这一轮开始")]}, config={"recursion_limit": 60}),
+        timeout=30,
+    )
+    ai_tool_msgs = [
+        m for m in out["messages"][len(history):]
+        if isinstance(m, AIMessage) and m.tool_calls
+    ]
+    assert len(ai_tool_msgs) == cfg.llm.max_rounds, "本轮应重新获得完整的轮数预算"
 
 
 async def test_unknown_tool_becomes_readable_error(ctx, fake_cfg):

@@ -269,6 +269,16 @@ class Session:
             elif isinstance(m, _AI):
                 if m.content:
                     out.append({"kind": "assistant", "text": str(m.content)})
+                extra = getattr(m, "additional_kwargs", {}) or {}
+                if extra.get("round_limit"):
+                    # 刷新页面后要能重建"继续"按钮，所以记进历史
+                    out.append(
+                        {
+                            "kind": "limit",
+                            "rounds": extra.get("round_limit"),
+                            "max_rounds": extra.get("round_limit_max"),
+                        }
+                    )
                 for tc in (m.tool_calls or []):
                     out.append(
                         {

@@ -361,6 +361,15 @@ kbd {
 }
 .more:hover { color: var(--text-dim); border-color: var(--line-strong); }
 
+/* 轮数用尽卡片 */
+.limit-card {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 9px; border: 1px solid var(--line); border-left: 2px solid var(--warn);
+  border-radius: 2px; background: rgba(255,255,255,0.02);
+}
+.limit-card .limit-text { flex: 1 1 auto; font-size: 11.5px; line-height: 1.45; color: var(--text-dim); }
+.limit-card button { flex: 0 0 auto; height: 24px; padding: 0 10px; font-size: 11px; }
+
 /* 询问卡片 */
 .ask { border: 1px solid var(--line-strong); border-left: 2px solid var(--warn); border-radius: 2px; padding: 8px 10px; }
 .ask .q { font-size: 12px; margin-bottom: 6px; color: var(--text); }

@@ -157,6 +157,15 @@ class QwenProvider(OpenAICompatibleProvider):
 
 ---
 
+## 单轮工具预算与「继续」
+
+`llm.max_rounds`（默认 12）限制的是**单轮**里工具调用的次数——从最后一条人类消息算起，
+不是整段会话。用尽后 agent 会停下并发一条 `limit` 事件，界面上出现「继续执行」按钮
+（刷新页面后仍在，因为标记写进了历史消息）。
+
+> 曾经的真实 bug：轮数按整个会话累计，于是玩到 12 次工具后**每一句话都会被立刻拦下**，
+> agent 看起来"死"了。现在有回归测试 `test_round_limit_counts_per_turn_not_whole_session` 守着。
+
 ## 人在环（HITL）
 
 危险动作（速度/距离/时长/角度超阈值）走确认闸门：

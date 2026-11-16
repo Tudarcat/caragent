@@ -409,6 +409,8 @@ function renderHistoryItems(items) {
         id: it.call_id, name: it.name, args: it.args, status: "unknown",
         summary: "结果未记录（页面在执行中途打开时会这样）",
       });
+    } else if (it.kind === "limit") {
+      showLimitCard(it);
     } else if (it.kind === "tool_result") {
       const a = state.activity.find((x) => x.id === it.call_id);
       if (a) {
@@ -502,6 +504,10 @@ function handleEvent(ev) {
     case "question_resolved":
       break;
 
+    case "limit":
+      showLimitCard(d);
+      break;
+
     case "error":
       addSystemError(d.message, d.detail, d.hint);
       if (d.hint) toast(d.message, d.hint);
@@ -585,6 +591,30 @@ async function answerConfirm(approved) {
       body: JSON.stringify({ request_id: rid, approved }),
     });
   } catch (_) { toast("确认请求发送失败", "检查后端是否还在运行"); }
+}
+
+/* ══════════════ 轮数用尽：给一个真的能点的"继续" ══════════════ */
+function showLimitCard(d) {
+  const wrap = document.createElement("div");
+  wrap.className = "limit-card";
+  const txt = document.createElement("div");
+  txt.className = "limit-text";
+  txt.textContent =
+    `本轮已连续调用 ${d.rounds} 次工具（上限 ${d.max_rounds}），已停在当前状态——` +
+    `不是在等你确认动作，是这一轮做完了。`;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "继续执行";
+  btn.onclick = () => {
+    $("input").value = "继续";
+    $("composer").requestSubmit();
+    wrap.remove();
+  };
+  wrap.appendChild(txt);
+  wrap.appendChild(btn);
+  $("chat").appendChild(wrap);
+  pushChatItem(wrap);
+  chatScroll();
 }
 
 /* ══════════════ 提问卡片 ══════════════ */
