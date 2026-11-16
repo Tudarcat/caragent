@@ -3,139 +3,174 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>小车 agent · 控制台</title>
+<title>UGV-AGENT · 操作台</title>
 <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
 
-<header class="ribbon">
+<header class="topbar">
   <div class="brand">
-    <span class="logo"></span>
-    <div class="brand-text">
-      <strong>小车 agent</strong>
-      <span class="brand-sub">R550 · 视觉 + 雷达</span>
-    </div>
+    <span class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M3 5.5h10M3 10.5h10M5.5 3v10M10.5 3v10"/>
+      </svg>
+    </span>
+    <span class="brand-text">
+      <span class="brand-name">UGV-AGENT</span>
+      <span class="brand-spec">R550 · RGB+LIDAR · V0.1</span>
+    </span>
   </div>
 
-  <div class="ribbon-meta">
-    <span class="pill" id="pill-state"><i class="dot"></i>空闲</span>
-    <span class="pill" id="pill-link">链路 —</span>
-    <span class="pill" id="pill-vision">视觉 —</span>
-    <span class="model-id" id="model-info">…</span>
+  <div class="statusbar">
+    <span class="stat" id="stat-state"><i class="dot"></i><span id="stat-state-text">就绪</span></span>
+    <span class="stat" id="stat-mode">仿真</span>
+    <span class="stat" id="stat-link">链路 —</span>
   </div>
 
-  <button id="btn-estop" class="estop" title="立即停车（快捷键：空格）">
-    <span class="estop-icon"></span>急停 <kbd>Space</kbd>
+  <button id="btn-estop" class="estop" title="立即停车（空格）">
+    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6">
+      <rect x="3" y="3" width="10" height="10" rx="1"/>
+    </svg>
+    <span>急停</span>
+    <kbd>SPACE</kbd>
   </button>
 </header>
 
-<main class="grid">
+<main class="main">
 
-  <!-- ══════════ 左：对话 ══════════ -->
-  <section class="conv panel">
-    <div class="conv-head">
-      <h2>对话</h2>
-      <button id="btn-reset" class="ghost tiny">清空</button>
+  <!-- ═════════ 左：感知主视窗 ═════════ -->
+  <section class="viewport" id="viewport">
+    <img id="frame" alt="机器人前视画面" src="/api/frame"
+         onload="document.getElementById('frame-empty').hidden=true" />
+    <div id="frame-empty" class="frame-empty">等待画面…</div>
+
+    <div class="hud-frame" aria-hidden="true">
+      <i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i>
     </div>
 
-    <div id="chat" class="chat"></div>
-
-    <div id="thinking-bar" class="thinking-bar" hidden>
-      <button id="thinking-toggle" class="thinking-head">
-        <span class="spin"></span><span>推理过程</span><span class="chev">▾</span>
-      </button>
-      <div id="thinking-text" class="thinking-text"></div>
+    <div class="hud-top">
+      <span class="live"><i></i>LIVE</span>
+      <span class="hud-mode" id="hud-mode">仿真</span>
+      <span class="hud-time mono" id="hud-time">--:--:--</span>
     </div>
 
-    <div id="busy-banner" class="busy-banner" hidden>
-      <span class="spin"></span><span id="busy-text">正在执行…</span>
-      <span id="busy-elapsed" class="mono muted"></span>
-    </div>
-
-    <form id="composer" class="composer">
-      <textarea id="input" rows="2"
-        placeholder="告诉小车要做什么，例如：沿走廊直行到尽头，遇到障碍停下并告诉我"></textarea>
-      <div class="composer-row">
-        <label class="switch" title="每次发言自动附上当前画面">
-          <input type="checkbox" id="attach-image" checked /><span class="track"></span><span>附画面</span>
-        </label>
-        <div class="quick" id="quick-prompts"></div>
-        <button type="submit" id="send" class="primary">发送 <kbd>⏎</kbd></button>
+    <div class="hud-bottom">
+      <div class="ro"><label>速度</label><b class="mono" id="hud-speed">0.00</b><em>m/s</em></div>
+      <div class="ro"><label>前方</label><b class="mono" id="hud-front">—</b><em>m</em></div>
+      <div class="ro"><label>左</label><b class="mono" id="hud-left">—</b></div>
+      <div class="ro"><label>右</label><b class="mono" id="hud-right">—</b></div>
+      <div class="clr">
+        <i id="hud-bar"></i>
+        <s id="hud-thresh" title="安全阈值 0.35 m"></s>
       </div>
-    </form>
+    </div>
+
+    <div class="minimap">
+      <canvas id="bev" width="216" height="216"></canvas>
+      <span class="minimap-label">PATH · 8 m</span>
+    </div>
   </section>
 
-  <!-- ══════════ 右：画面 / 车况 / 活动 ══════════ -->
+  <!-- ═════════ 右：遥测 / 轨迹 / 指令终端 ═════════ -->
   <aside class="rail">
 
-    <section class="panel camera-panel">
-      <div class="camera">
-        <img id="frame" alt="camera" src="/api/frame"
-             onload="document.getElementById('frame-empty').style.display='none'" />
-        <div id="frame-empty" class="frame-empty">等待画面…</div>
-        <div class="hud-corners"><i></i><i></i><i></i><i></i></div>
-        <div class="hud-top">
-          <span class="live"><i></i>LIVE</span>
-          <span class="mono" id="hud-time">--:--:--</span>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>遥测</h2>
+        <span class="mono dim" id="tel-hz">2 Hz</span>
+      </div>
+      <div class="matrix">
+        <div class="cell" id="tel-front">
+          <label>前方净空</label><span class="v"><b class="mono" id="v-front">—</b><em>m</em></span>
         </div>
-        <div class="hud-bottom">
-          <div class="hud-readout">
-            <label>速度</label><b class="mono" id="hud-speed">0.00</b><em>m/s</em>
-          </div>
-          <div class="hud-readout">
-            <label>前方</label><b class="mono" id="hud-clear">—</b><em>m</em>
-          </div>
-          <div class="hud-bar"><i id="hud-bar"></i></div>
+        <div class="cell" id="tel-sides">
+          <label>左 / 右净空</label><span class="v"><b class="mono" id="v-sides">—</b><em>m</em></span>
+        </div>
+        <div class="cell" id="tel-speed">
+          <label>线速度</label><span class="v"><b class="mono" id="v-speed">—</b><em>m/s</em></span>
+        </div>
+        <div class="cell" id="tel-wspeed">
+          <label>角速度</label><span class="v"><b class="mono" id="v-wspeed">—</b><em>rad/s</em></span>
+        </div>
+        <div class="cell" id="tel-pos">
+          <label>位置 X / Y</label><span class="v"><b class="mono" id="v-pos">—</b><em>m</em></span>
+        </div>
+        <div class="cell" id="tel-yaw">
+          <label>朝向</label><span class="v"><b class="mono" id="v-yaw">—</b><em>deg</em></span>
         </div>
       </div>
     </section>
 
-    <section class="panel vitals">
-      <div class="vitals-grid">
-        <div class="vital"><label>线速度</label><b class="mono" id="v-speed">—</b><span class="unit">m/s</span></div>
-        <div class="vital"><label>角速度</label><b class="mono" id="v-wspeed">—</b><span class="unit">rad/s</span></div>
-        <div class="vital"><label>位置 x,y</label><b class="mono" id="v-pos">—</b><span class="unit">m</span></div>
-        <div class="vital"><label>朝向</label><b class="mono" id="v-yaw">—</b><span class="unit">°</span></div>
-        <div class="vital"><label>前方净空</label><b class="mono" id="v-front">—</b><span class="unit">m</span></div>
-        <div class="vital"><label>左 / 右</label><b class="mono" id="v-sides">—</b><span class="unit">m</span></div>
-      </div>
-    </section>
-
-    <section class="panel activity-panel">
+    <section class="panel">
       <div class="panel-head">
         <h2>活动轨迹</h2>
-        <span class="count mono" id="act-count">0</span>
+        <span class="mono dim" id="act-count">0</span>
       </div>
-      <ol id="activity" class="activity">
-        <li class="empty">agent 还没有执行过工具</li>
+      <ol class="timeline" id="activity">
+        <li class="empty">暂无执行记录</li>
       </ol>
+    </section>
+
+    <section class="panel terminal">
+      <div class="panel-head">
+        <h2>AGENT 指令终端</h2>
+        <button id="btn-reset" class="icon-btn" title="清空对话">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="chat" id="chat"></div>
+
+      <div class="thinking" id="thinking-bar" hidden>
+        <button id="thinking-toggle" class="thinking-head">
+          <span class="spin"></span><span>推理过程</span><span class="chev">▾</span>
+        </button>
+        <div class="thinking-text" id="thinking-text"></div>
+      </div>
+
+      <div class="busy" id="busy-banner" hidden>
+        <span class="spin"></span>
+        <span id="busy-text">正在执行…</span>
+        <span class="mono dim" id="busy-elapsed"></span>
+      </div>
+
+      <form class="composer" id="composer">
+        <textarea id="input" rows="2" placeholder="指令，例如：沿走廊直行到尽头，遇障碍停下并报告"></textarea>
+        <div class="composer-row">
+          <label class="switch" title="每次发言自动附上当前画面">
+            <input type="checkbox" id="attach-image" checked /><i></i><span>附画面</span>
+          </label>
+          <div class="chips" id="quick-chips"></div>
+          <button type="submit" class="primary" id="send">发送</button>
+        </div>
+      </form>
     </section>
 
   </aside>
 </main>
 
-<!-- ══════════ 危险动作确认 ══════════ -->
-<div id="modal" class="modal hidden">
+<!-- 危险动作确认 -->
+<div class="modal" id="modal" hidden>
   <div class="modal-box">
     <div class="modal-head">
       <span class="warn-dot"></span>
-      <h3>需要你确认</h3>
+      <h3>动作确认</h3>
+      <span class="mono dim modal-timer" id="modal-timer"></span>
     </div>
     <p class="modal-why" id="modal-summary"></p>
 
     <div class="modal-section">
-      <label>刚刚做了什么</label>
+      <label>本轮已完成</label>
       <ul class="modal-context" id="modal-context"></ul>
     </div>
-
     <div class="modal-section">
-      <label>现在要做</label>
+      <label>待执行</label>
       <pre class="modal-args" id="modal-args"></pre>
     </div>
 
     <div class="countdown"><i id="modal-bar"></i></div>
-    <p class="muted tiny" id="modal-timer"></p>
-
     <div class="modal-actions">
       <button id="modal-deny" class="ghost">拒绝</button>
       <button id="modal-allow" class="primary">允许执行</button>
@@ -143,7 +178,7 @@
   </div>
 </div>
 
-<div id="toasts" class="toasts"></div>
+<div class="toasts" id="toasts"></div>
 
 <!--BOOT-->
 <script src="/static/app.js"></script>

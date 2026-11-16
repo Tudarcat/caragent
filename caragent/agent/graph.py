@@ -151,12 +151,15 @@ def build_graph(ctx: ToolContext, llm, tools: list[BaseTool], cfg: AppConfig):
 
             dur = time.monotonic() - t0
             content = build_content(result)
+            if result.images:
+                ctx.keep_frame(call_id, result.images[0])
             out.append(
                 ToolMessage(
                     content=content,
                     tool_call_id=call_id,
                     name=name,
                     status="success" if result.ok else "error",
+                    additional_kwargs={"duration_s": round(dur, 3)},
                 )
             )
             await ctx.emit(Event.tool_result(call_id, name, result.public(), dur))

@@ -142,6 +142,19 @@ class ToolContext:
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     # 最近一次抓到的画面，供 ask_human 之类在需要时复用
     last_image_jpeg: bytes | None = None
+    # 工具看过的帧（按 tool_call_id），给 UI 在轨迹里贴"它当时看到的那一帧"
+    frames: dict[str, bytes] = field(default_factory=dict)
+    _frame_order: list[str] = field(default_factory=list)
+
+    def keep_frame(self, call_id: str, jpeg: bytes | None) -> None:
+        if not call_id or not jpeg:
+            return
+        self.frames[call_id] = jpeg
+        self._frame_order.append(call_id)
+        # 只留最近 24 帧，避免长会话把内存吃光
+        while len(self._frame_order) > 24:
+            old = self._frame_order.pop(0)
+            self.frames.pop(old, None)
 
     def cancelled(self) -> bool:
         return self.cancel.is_set()

@@ -48,7 +48,7 @@ def _drain_events(client, want: set[str], timeout: float = 30.0) -> list[dict]:
 
 def test_index_and_static(client):
     r = client.get("/")
-    assert r.status_code == 200 and "小车 agent" in r.text
+    assert r.status_code == 200 and "UGV-AGENT" in r.text
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/style.css").status_code == 200
     # 路径穿越要挡住

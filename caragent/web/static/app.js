@@ -1,156 +1,139 @@
 /* ══════════════════════════════════════════════════════════════
-   小车 agent · 前端
-   职责：发消息 / 渲染事件流 / 给出人工介入的按钮
-   不做任何推理——所有决策在后端。
+   UGV-AGENT · 前端
+   只做三件事：发指令、渲染事件、给人工介入的按钮。
+   所有决策在后端；这里不推断任何东西。
    ══════════════════════════════════════════════════════════════ */
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const chatEl = $("chat");
-const inputEl = $("input");
-const sendBtn = $("send");
 
-/* ---------- 状态 ---------- */
+const CHAT_WINDOW = 5;          // 终端里默认保留几条消息
+const FLASH_MS = 1800;          // 遥测字段高亮时长
+const SAFE_FRONT = 0.35;        // 安全阈值（米），与 HUD 阈值线一致
+const BEV_SPAN_M = 8;           // 小地图覆盖范围（米）
+
 const state = {
   busy: false,
-  assistant: null,        // 正在流式的气泡 {el, text}
+  assistant: null,              // {el, textEl, text}
   thinking: "",
-  activity: [],           // [{id,name,args,status,duration,summary,result}]
-  confirm: null,          // {request_id, timer, deadline}
+  activity: [],                 // [{id,name,args,status,duration,summary,result,shot}]
+  chatItems: [],                // [{el}]
+  confirm: null,
+  poses: [],                    // [{x,y,yaw,t}] 最近路径
   startedAt: 0,
   elapsedTimer: null,
+  expandAll: false,
 };
 
-/* ══════════════════ 渲染：对话 ══════════════════ */
-function scrollChat() { chatEl.scrollTop = chatEl.scrollHeight; }
+/* ══════════════ 对话 ══════════════ */
+function chatScroll() { const c = $("chat"); c.scrollTop = c.scrollHeight; }
 
-function makeMessage(role, text = "") {
+function pushChatItem(el) {
+  state.chatItems.push({ el });
+  chatScroll();
+  applyChatWindow();
+}
+
+function applyChatWindow() {
+  const items = state.chatItems;
+  const over = items.length > CHAT_WINDOW;
+  // 旧的收起
+  items.forEach((it, i) => {
+    const hidden = !state.expandAll && over && i < items.length - CHAT_WINDOW;
+    it.el.hidden = hidden;
+  });
+  let more = $("chat").querySelector(".more");
+  if (over && !state.expandAll) {
+    if (!more) {
+      more = document.createElement("button");
+      more.className = "more";
+      more.onclick = () => { state.expandAll = true; applyChatWindow(); };
+      $("chat").prepend(more);
+    }
+    more.textContent = `更早 ${items.length - CHAT_WINDOW} 条`;
+    more.hidden = false;
+  } else if (more) {
+    more.hidden = true;
+  }
+}
+
+function makeMsg(role, text) {
   const wrap = document.createElement("div");
   wrap.className = `msg ${role}`;
-
-  const avatar = document.createElement("div");
-  avatar.className = "avatar";
-  avatar.textContent = role === "user" ? "你" : role === "system" ? "!" : "◈";
-
-  const col = document.createElement("div");
-  col.className = "col";
   const who = document.createElement("div");
   who.className = "who";
-  who.textContent = role === "user" ? "你" : role === "system" ? "系统" : "agent";
-  const body = document.createElement("div");
-  body.className = "body";
-  body.textContent = text;
-
-  col.appendChild(who);
-  col.appendChild(body);
-  wrap.appendChild(avatar);
-  wrap.appendChild(col);
-  chatEl.appendChild(wrap);
-  scrollChat();
-  return { wrap, body, col };
+  who.textContent = role === "user" ? "OPERATOR" : role === "agent" ? "AGENT" : "SYSTEM";
+  const txt = document.createElement("div");
+  txt.className = "txt";
+  txt.textContent = text || "";
+  wrap.appendChild(who);
+  wrap.appendChild(txt);
+  $("chat").appendChild(wrap);
+  pushChatItem(wrap);
+  return { el: wrap, txt };
 }
 
 function ensureAssistant() {
   if (!state.assistant) {
-    const m = makeMessage("assistant", "");
-    m.wrap.classList.add("streaming");
+    const m = makeMsg("agent", "");
+    m.el.classList.add("streaming");
     state.assistant = { ...m, text: "" };
   }
   return state.assistant;
 }
 
 function closeAssistant() {
-  if (state.assistant) state.assistant.wrap.classList.remove("streaming");
+  if (state.assistant) state.assistant.el.classList.remove("streaming");
   state.assistant = null;
 }
 
-function addUserMessage(text, nImages = 0) {
-  const m = makeMessage("user", text);
-  if (nImages > 0) {
-    const t = document.createElement("div");
-    t.className = "thumbs";
-    const img = document.createElement("img");
-    img.src = "/api/frame?t=" + Date.now();
-    img.alt = "当时画面";
-    t.appendChild(img);
-    m.col.appendChild(t);
-  }
-}
-
-/* 三段式报错：发生了什么 / 细节 / 下一步 */
-function addErrorCard(message, detail, hint) {
+function addSystemError(message, detail, hint) {
   const wrap = document.createElement("div");
-  wrap.className = "msg system";
-  const avatar = document.createElement("div");
-  avatar.className = "avatar";
-  avatar.textContent = "!";
-  const col = document.createElement("div");
-  col.className = "col";
-  const who = document.createElement("div");
-  who.className = "who";
-  who.textContent = "系统";
-  const body = document.createElement("div");
-  body.className = "body";
-  const card = document.createElement("div");
-  card.className = "err-card";
-
-  const row = (k, v, cls = "") => {
-    if (!v) return;
-    const line = document.createElement("div");
-    line.className = "line";
-    const kk = document.createElement("div");
-    kk.className = "k";
-    kk.textContent = k;
-    const vv = document.createElement("div");
-    vv.className = "v " + cls;
-    vv.textContent = v;
-    line.appendChild(kk);
-    line.appendChild(vv);
-    card.appendChild(line);
-  };
-  row("发生了什么", message);
-  row("细节", detail);
-  row("下一步", hint, "hint");
-
-  body.appendChild(card);
-  col.appendChild(who);
-  col.appendChild(body);
-  wrap.appendChild(avatar);
-  wrap.appendChild(col);
-  chatEl.appendChild(wrap);
-  scrollChat();
+  wrap.className = "msg sys";
+  wrap.innerHTML = `
+    <div class="who">SYSTEM</div>
+    <div class="err">
+      <div class="row"><div class="k">事件</div><div class="v">${esc(message)}</div></div>
+      ${detail ? `<div class="row"><div class="k">细节</div><div class="v">${esc(detail)}</div></div>` : ""}
+      ${hint ? `<div class="row"><div class="k">下一步</div><div class="v hint">${esc(hint)}</div></div>` : ""}
+    </div>`;
+  $("chat").appendChild(wrap);
+  pushChatItem(wrap);
 }
 
-/* ══════════════════ 渲染：活动轨迹 ══════════════════ */
+/* ══════════════ 活动轨迹 ══════════════ */
 function renderActivity() {
   const list = $("activity");
   $("act-count").textContent = String(state.activity.length);
   if (!state.activity.length) {
-    list.innerHTML = '<li class="empty">agent 还没有执行过工具</li>';
+    list.innerHTML = '<li class="empty">暂无执行记录</li>';
     return;
   }
   list.innerHTML = "";
   state.activity.forEach((a, i) => {
     const li = document.createElement("li");
-    li.className = `act ${a.status}`;
+    li.className = `ev ${a.status}`;
     if (a.open) li.classList.add("open");
 
     const head = document.createElement("div");
-    head.className = "act-head";
+    head.className = "ev-head";
     head.innerHTML = `
       <span class="idx">${String(i + 1).padStart(2, "0")}</span>
-      <span class="sdot"></span>
-      <span class="name">${esc(a.name)}</span>
-      <span class="sum">${esc(a.summary || (a.status === "running" ? "执行中…" : ""))}</span>
-      <span class="dur">${a.duration != null ? a.duration.toFixed(2) + "s" : ""}</span>`;
+      <span class="sd"></span>
+      <span class="nm">${esc(a.name)}</span>
+      <span class="sm">${esc(a.summary || (a.status === "run" ? "执行中…" : ""))}</span>
+      <span class="du">${a.duration != null ? a.duration.toFixed(2) + "s" : ""}</span>`;
     head.onclick = () => { a.open = !a.open; renderActivity(); };
 
     const body = document.createElement("div");
-    body.className = "act-body";
+    body.className = "ev-body";
     body.innerHTML = `<div class="lbl">参数</div><pre>${esc(JSON.stringify(a.args ?? {}, null, 2))}</pre>`;
     if (a.result) {
       body.innerHTML += `<div class="lbl">结果</div><pre>${esc(JSON.stringify(a.result, null, 2))}</pre>`;
+    }
+    if (a.shot) {
+      body.innerHTML += `<div class="lbl">当时画面</div><img class="ev-shot" alt="car_look 当时的画面" src="${esc(a.shot)}" />`;
     }
     li.appendChild(head);
     li.appendChild(body);
@@ -160,9 +143,8 @@ function renderActivity() {
 
 function toolCall(callId, name, args) {
   if (state.activity.some((x) => x.id === callId)) return;
-  state.activity.push({ id: callId, name, args, status: "running", summary: "执行中…" });
+  state.activity.push({ id: callId, name, args, status: "run", summary: "执行中…" });
   renderActivity();
-  $("activity").scrollTop = $("activity").scrollHeight;
 }
 
 function toolResult(callId, result, duration) {
@@ -172,29 +154,49 @@ function toolResult(callId, result, duration) {
   a.summary = result?.summary || "";
   a.result = result;
   a.duration = duration;
+  // 工具真的带了图（car_look）才贴缩略图，服务端按 call_id 存的是当时那一帧
+  if (result?.images > 0 && a.name === "car_look") {
+    a.shot = `/api/frame/${encodeURIComponent(callId)}.jpg`;
+  }
   renderActivity();
 }
 
-/* ══════════════════ 渲染：车况与 HUD ══════════════════ */
-function renderStatus(d) {
-  const st = $("pill-state");
-  if (d.startup_error) {
-    st.className = "pill is-bad";
-    st.innerHTML = '<i class="dot"></i>启动失败';
-  } else if (state.busy) {
-    st.className = "pill is-busy";
-    st.innerHTML = '<i class="dot"></i>执行中';
-  } else {
-    st.className = "pill " + (d.ready ? "is-ok" : "is-bad");
-    st.innerHTML = `<i class="dot"></i>${d.ready ? "就绪" : "未就绪"}`;
-  }
-  const link = $("pill-link");
-  link.textContent = "链路 " + (d.link === "zmq" ? "实车" : "仿真");
-  const vis = $("pill-vision");
-  vis.textContent = "视觉 " + (d.supports_vision ? "开" : "关");
-  vis.title = d.notes || "";
-  $("model-info").textContent = d.provider ? `${d.provider}/${d.model}` : "…";
-  if (d.startup_error) addErrorCard("后端启动失败", d.startup_error, "检查 DEEPSEEK_API_KEY 与网络，或先用 CARAGENT_LLM_PROVIDER=fake 起前端。");
+/* ══════════════ 遥测 ══════════════ */
+function setCell(id, text) {
+  const el = $(id);
+  if (el) el.textContent = text;
+}
+
+function flashCells(ids) {
+  ids.forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.add("flash");
+    clearTimeout(el._flashT);
+    el._flashT = setTimeout(() => el.classList.remove("flash"), FLASH_MS);
+  });
+}
+
+/** 把 agent 的文字结论锚定到仪表：提到哪个字段就闪哪个读数 */
+const FIELD_RULES = [
+  { re: /净空|障碍|前方|距离|空间/, ids: ["tel-front", "tel-sides"] },
+  { re: /速度|车速|m\/s/, ids: ["tel-speed"] },
+  { re: /角速度|转向|转弯|rad\/s/, ids: ["tel-wspeed"] },
+  { re: /位置|坐标|走了|前进|后退/, ids: ["tel-pos"] },
+  { re: /朝向|角度|方向|对准/, ids: ["tel-yaw"] },
+];
+
+function anchorToInstruments(text) {
+  const hit = [];
+  FIELD_RULES.forEach((r) => { if (r.re.test(text)) hit.push(...r.ids); });
+  if (hit.length) flashCells([...new Set(hit)]);
+}
+
+function clearanceClass(m) {
+  if (m == null) return "";
+  if (m < SAFE_FRONT) return "bad";
+  if (m < 0.8) return "warn";
+  return "ok";
 }
 
 function renderTelemetry(s) {
@@ -205,36 +207,103 @@ function renderTelemetry(s) {
   const left = s.clearance_m?.left;
   const right = s.clearance_m?.right;
 
-  $("v-speed").textContent = v.toFixed(2);
-  $("v-wspeed").textContent = w.toFixed(2);
-  $("v-pos").textContent = `${s.pose_m.x.toFixed(2)}, ${s.pose_m.y.toFixed(2)}`;
-  $("v-yaw").textContent = s.pose_m.yaw_deg.toFixed(0);
-  $("v-front").textContent = front == null ? "无回波" : front.toFixed(2);
-  $("v-sides").textContent = `${left == null ? "–" : left.toFixed(1)} / ${right == null ? "–" : right.toFixed(1)}`;
+  setCell("v-speed", v.toFixed(2));
+  setCell("v-wspeed", w.toFixed(2));
+  setCell("v-pos", `${s.pose_m.x.toFixed(2)} ${s.pose_m.y.toFixed(2)}`);
+  setCell("v-yaw", s.pose_m.yaw_deg.toFixed(0));
+  setCell("v-front", front == null ? "—" : front.toFixed(2));
+  setCell("v-sides", `${left == null ? "—" : left.toFixed(1)} / ${right == null ? "—" : right.toFixed(1)}`);
 
-  const fv = $("v-front").parentElement;
-  fv.classList.toggle("is-danger", front != null && front < 0.35);
-  fv.classList.toggle("is-warn", front != null && front >= 0.35 && front < 0.8);
+  const cls = clearanceClass(front);
+  const cf = $("tel-front"), cs = $("tel-sides");
+  cf.classList.toggle("bad", cls === "bad");
+  cf.classList.toggle("warn", cls === "warn");
+  cs.classList.toggle("warn", left != null && left < 0.45);
+  cs.classList.toggle("bad", left != null && left < 0.3);
 
   // HUD
   $("hud-speed").textContent = Math.abs(v).toFixed(2);
-  $("hud-clear").textContent = front == null ? "—" : front.toFixed(2);
-  const pct = front == null ? 100 : Math.max(0, Math.min(100, (front / 2.0) * 100));
-  $("hud-bar").style.width = pct + "%";
+  $("hud-front").textContent = front == null ? "—" : front.toFixed(2);
+  $("hud-left").textContent = left == null ? "—" : left.toFixed(1);
+  $("hud-right").textContent = right == null ? "—" : right.toFixed(1);
+  const bar = $("hud-bar");
+  bar.style.width = `${front == null ? 100 : Math.max(0, Math.min(100, (front / 2) * 100))}%`;
+  bar.className = cls;
+  // 阈值线位置：0.35m / 2m 满量程
+  $("hud-thresh").style.left = `${(SAFE_FRONT / 2) * 100}%`;
   $("hud-time").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+
+  // 路径历史
+  state.poses.push({ x: s.pose_m.x, y: s.pose_m.y, yaw: (s.pose_m.yaw_deg * Math.PI) / 180 });
+  if (state.poses.length > 320) state.poses.shift();
+  drawBev(s);
 }
 
-/* ══════════════════ 轮询 ══════════════════ */
+/* ══════════════ 俯视小地图 ══════════════ */
+function drawBev(s) {
+  const cv = $("bev");
+  if (!cv || !cv.getContext) return;
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height, cx = W / 2, cy = H / 2;
+  const scale = W / BEV_SPAN_M;          // 米 -> 像素
+  ctx.clearRect(0, 0, W, H);
+
+  // 网格（1m）
+  ctx.strokeStyle = "rgba(255,255,255,0.07)";
+  ctx.lineWidth = 1;
+  for (let g = -BEV_SPAN_M / 2; g <= BEV_SPAN_M / 2; g += 1) {
+    const p = cx + g * scale, q = cy + g * scale;
+    ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, q); ctx.lineTo(W, q); ctx.stroke();
+  }
+
+  const yaw = (s.pose_m.yaw_deg * Math.PI) / 180;
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
+  const toLocal = (p) => {
+    const dx = p.x - s.pose_m.x, dy = p.y - s.pose_m.y;
+    const fx = cos * dx + sin * dy;        // 前向
+    const fy = -sin * dx + cos * dy;       // 左向
+    return [cx + fy * scale, cy - fx * scale];
+  };
+
+  // 路径
+  if (state.poses.length > 1) {
+    ctx.strokeStyle = "rgba(255,255,255,0.30)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    state.poses.forEach((p, i) => {
+      const [px, py] = toLocal(p);
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+  }
+
+  // 机器人：朝上的三角
+  ctx.fillStyle = "rgba(255,255,255,0.82)";
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 7);
+  ctx.lineTo(cx - 5, cy + 5);
+  ctx.lineTo(cx + 5, cy + 5);
+  ctx.closePath();
+  ctx.fill();
+}
+
+/* ══════════════ 轮询 ══════════════ */
+let lastRtt = null;
+
 async function pollStatus() {
   try {
+    const t0 = performance.now();
     const r = await fetch("/api/status");
     if (!r.ok) return;
     const d = await r.json();
+    lastRtt = performance.now() - t0;
     renderStatus(d);
     renderTelemetry(d.snapshot);
+    renderLink(d);
   } catch (e) {
     console.warn("状态轮询失败", e);
-    $("pill-link").className = "pill is-bad";
+    $("stat-link").textContent = "链路 —";
   }
 }
 
@@ -243,15 +312,58 @@ async function pollFrame() {
     const r = await fetch("/api/frame", { cache: "no-store" });
     if (r.status === 204) return;
     const blob = await r.blob();
-    $("frame").src = URL.createObjectURL(blob);
-    $("frame-empty").style.display = "none";
+    const url = URL.createObjectURL(blob);
+    const img = $("frame");
+    if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+    img.dataset.url = url;
+    img.src = url;
+    $("frame-empty").hidden = true;
   } catch (_) { /* 忽略 */ }
 }
 
-/* ══════════════════ 忙碌状态 ══════════════════ */
+/* ══════════════ 状态栏 ══════════════ */
+function renderStatus(d) {
+  const st = $("stat-state");
+  const label = $("stat-state-text");
+  if (d.startup_error) {
+    st.className = "stat bad"; label.textContent = "启动失败";
+  } else if (state.busy || d.busy) {
+    st.className = "stat busy"; label.textContent = "执行中";
+  } else if (d.ready) {
+    st.className = "stat ok"; label.textContent = "就绪";
+  } else {
+    st.className = "stat bad"; label.textContent = "未就绪";
+  }
+  const mode = d.link === "zmq" ? "实车" : "仿真";
+  $("stat-mode").textContent = mode;
+  $("hud-mode").textContent = mode;
+  if (d.startup_error) {
+    addSystemError("后端启动失败", d.startup_error,
+      "检查 DEEPSEEK_API_KEY 与网络；或用 CARAGENT_LLM_PROVIDER=fake 先验证界面链路。");
+  }
+}
+
+/** 链路时效：实车用观测年龄，仿真显示"本地"，都拿不到就不编数字 */
+function renderLink(d) {
+  const el = $("stat-link");
+  const age = d.snapshot?.extra?.age_s;
+  if (d.link !== "zmq") {
+    el.textContent = "链路 本地";
+    return;
+  }
+  if (typeof age === "number") {
+    el.textContent = `链路 ${Math.round(age * 1000)} ms`;
+  } else if (lastRtt != null) {
+    el.textContent = `链路 ${Math.round(lastRtt)} ms`;
+  } else {
+    el.textContent = "链路 —";
+  }
+}
+
+/* ══════════════ 忙碌 ══════════════ */
 function setBusy(v, label = "正在执行…") {
   state.busy = v;
-  sendBtn.disabled = v;
+  $("send").disabled = v;
   $("busy-banner").hidden = !v;
   if (v) {
     $("busy-text").textContent = label;
@@ -260,15 +372,14 @@ function setBusy(v, label = "正在执行…") {
     state.elapsedTimer = setInterval(() => {
       $("busy-elapsed").textContent = ((Date.now() - state.startedAt) / 1000).toFixed(1) + "s";
     }, 100);
-    pollStatus();
   } else {
     clearInterval(state.elapsedTimer);
     $("busy-elapsed").textContent = "";
-    pollStatus();
   }
+  pollStatus();
 }
 
-/* ══════════════════ Toast ══════════════════ */
+/* ══════════════ Toast ══════════════ */
 function toast(message, hint = "") {
   const t = document.createElement("div");
   t.className = "toast";
@@ -284,14 +395,15 @@ function toast(message, hint = "") {
   setTimeout(() => t.remove(), 5800);
 }
 
-/* ══════════════════ 历史回放 ══════════════════ */
+/* ══════════════ 历史回放 ══════════════ */
 function renderHistoryItems(items) {
   if (!items || !items.length) return false;
-  chatEl.innerHTML = "";
+  $("chat").innerHTML = "";
+  state.chatItems = [];
   state.activity = [];
   for (const it of items) {
-    if (it.kind === "user") addUserMessage(it.text);
-    else if (it.kind === "assistant") makeMessage("assistant", it.text);
+    if (it.kind === "user") makeMsg("user", it.text);
+    else if (it.kind === "assistant") makeMsg("agent", it.text);
     else if (it.kind === "tool_call") {
       state.activity.push({
         id: it.call_id, name: it.name, args: it.args, status: "unknown",
@@ -301,13 +413,17 @@ function renderHistoryItems(items) {
       const a = state.activity.find((x) => x.id === it.call_id);
       if (a) {
         a.status = it.ok === false ? "bad" : "ok";
-        a.summary = (it.text || "").split("\n")[0].slice(0, 80);
+        a.summary = (it.text || "").split("\n")[0].slice(0, 90);
         a.result = { text: it.text };
+        if (it.duration_s != null) a.duration = it.duration_s;
+        if (a.name === "car_look") a.shot = `/api/frame/${encodeURIComponent(it.call_id)}.jpg?v=1`;
       }
     }
   }
   renderActivity();
   closeAssistant();
+  applyChatWindow();
+  chatScroll();
   return true;
 }
 
@@ -321,17 +437,18 @@ async function loadHistory() {
   }
 }
 
-/* ══════════════════ 事件流 ══════════════════ */
+/* ══════════════ 事件流 ══════════════ */
 function handleEvent(ev) {
   const d = ev.data || {};
   switch (ev.type) {
     case "status":
       renderStatus(d);
       if (d.snapshot) renderTelemetry(d.snapshot);
+      if (d.pending?.request) showConfirm(d.pending.request);
       break;
 
     case "user":
-      setBusy(true, "agent 正在处理…");
+      setBusy(true, "AGENT 处理中");
       closeAssistant();
       break;
 
@@ -345,22 +462,24 @@ function handleEvent(ev) {
     case "assistant_delta": {
       const a = ensureAssistant();
       a.text += d.text || "";
-      a.body.textContent = a.text;
-      scrollChat();
-      setBusyLabel("agent 正在输出…");
+      a.txt.textContent = a.text;
+      chatScroll();
+      if (state.busy) $("busy-text").textContent = "AGENT 输出中";
       break;
     }
 
     case "assistant": {
       const a = ensureAssistant();
-      a.body.textContent = d.text || "";
+      a.txt.textContent = d.text || "";
+      a.text = d.text || "";
       closeAssistant();
+      anchorToInstruments(a.text);
       break;
     }
 
     case "tool_call":
       toolCall(d.call_id, d.name, d.args);
-      setBusyLabel(`执行 ${d.name} …`);
+      if (state.busy) $("busy-text").textContent = `执行 ${d.name}`;
       break;
 
     case "tool_result":
@@ -369,7 +488,7 @@ function handleEvent(ev) {
 
     case "confirm_request":
       showConfirm(d);
-      setBusyLabel("等待你确认…");
+      if (state.busy) $("busy-text").textContent = "等待确认";
       break;
 
     case "confirm_resolved":
@@ -384,7 +503,7 @@ function handleEvent(ev) {
       break;
 
     case "error":
-      addErrorCard(d.message, d.detail, d.hint);
+      addSystemError(d.message, d.detail, d.hint);
       if (d.hint) toast(d.message, d.hint);
       break;
 
@@ -394,27 +513,22 @@ function handleEvent(ev) {
       state.thinking = "";
       $("thinking-bar").hidden = true;
       $("thinking-text").textContent = "";
-      // SSE 没有重放：中途打开的页面可能漏事件，收尾时以服务端历史为准
-      loadHistory();
+      $("thinking-bar").classList.remove("open");
+      loadHistory();          // SSE 无重放：收尾以服务端历史为准
       break;
   }
 }
-
-function setBusyLabel(t) { if (state.busy) $("busy-text").textContent = t; }
 
 function connectEvents() {
   const es = new EventSource("/api/events");
   es.onmessage = (m) => {
     try { handleEvent(JSON.parse(m.data)); } catch (e) { console.warn("bad event", m.data); }
   };
-  es.onerror = () => {
-    $("pill-link").classList.add("is-bad");
-    setTimeout(pollStatus, 1500);
-  };
+  es.onerror = () => { setTimeout(pollStatus, 1500); };
   es.onopen = () => pollStatus();
 }
 
-/* ══════════════════ 确认弹窗 ══════════════════ */
+/* ══════════════ 确认弹窗 ══════════════ */
 function showConfirm(d) {
   hideConfirm();
   const timeout = d.timeout_s || 60;
@@ -423,13 +537,12 @@ function showConfirm(d) {
   $("modal-summary").textContent = d.summary || "动作超出安全阈值";
   $("modal-args").textContent = JSON.stringify({ tool: d.name, args: d.args }, null, 2);
 
-  // 把最近 3 步放进弹窗：让操作员带着上下文决策
   const ctx = $("modal-context");
   ctx.innerHTML = "";
-  const recent = state.activity.filter((a) => a.status !== "running").slice(-3);
+  const recent = state.activity.filter((a) => a.status === "ok" || a.status === "bad").slice(-3);
   if (!recent.length) {
     const li = document.createElement("li");
-    li.textContent = "（这是本轮第一个动作）";
+    li.textContent = "这是本轮第一个动作";
     ctx.appendChild(li);
   } else {
     recent.forEach((a) => {
@@ -439,7 +552,7 @@ function showConfirm(d) {
     });
   }
 
-  $("modal").classList.remove("hidden");
+  $("modal").hidden = false;
   const bar = $("modal-bar");
   bar.style.transition = "none";
   bar.style.width = "100%";
@@ -450,7 +563,7 @@ function showConfirm(d) {
 
   state.confirm.timer = setInterval(() => {
     const left = Math.max(0, (state.confirm.deadline - Date.now()) / 1000);
-    $("modal-timer").textContent = left > 0 ? `${left.toFixed(0)}s 后自动拒绝` : "已超时";
+    $("modal-timer").textContent = `${left.toFixed(0)}s 后自动拒绝`;
     if (left <= 0) hideConfirm();
   }, 250);
   $("modal-timer").textContent = `${timeout.toFixed(0)}s 后自动拒绝`;
@@ -459,7 +572,7 @@ function showConfirm(d) {
 function hideConfirm() {
   if (state.confirm?.timer) clearInterval(state.confirm.timer);
   state.confirm = null;
-  $("modal").classList.add("hidden");
+  $("modal").hidden = true;
 }
 
 async function answerConfirm(approved) {
@@ -474,13 +587,13 @@ async function answerConfirm(approved) {
   } catch (_) { toast("确认请求发送失败", "检查后端是否还在运行"); }
 }
 
-/* ══════════════════ 提问卡片 ══════════════════ */
+/* ══════════════ 提问卡片 ══════════════ */
 function showQuestion(d) {
   const wrap = document.createElement("div");
   wrap.className = "ask";
   const q = document.createElement("div");
   q.className = "q";
-  q.textContent = "❓ " + (d.question || "");
+  q.textContent = d.question || "";
   wrap.appendChild(q);
 
   const send = async (answer) => {
@@ -506,33 +619,33 @@ function showQuestion(d) {
   }
 
   const free = document.createElement("input");
-  free.placeholder = "或者直接输入回答后回车…";
+  free.placeholder = "或直接输入回答后回车";
   free.onkeydown = (e) => { if (e.key === "Enter") send(free.value); };
   wrap.appendChild(free);
 
-  chatEl.appendChild(wrap);
-  scrollChat();
+  $("chat").appendChild(wrap);
+  pushChatItem(wrap);
   free.focus();
 }
 
-/* ══════════════════ 交互 ══════════════════ */
-const QUICK = ["沿走廊直行到尽头", "绕开前方的障碍", "停下并告诉我你看到了什么", "你能看到什么？"];
+/* ══════════════ 交互 ══════════════ */
+const QUICK = ["沿走廊直行到尽头", "绕开前方障碍", "停下并报告路况", "你看到了什么？"];
 
 function renderQuick() {
   QUICK.forEach((q) => {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = q;
-    b.onclick = () => { inputEl.value = q; $("composer").requestSubmit(); };
-    $("quick-prompts").appendChild(b);
+    b.onclick = () => { $("input").value = q; $("composer").requestSubmit(); };
+    $("quick-chips").appendChild(b);
   });
 }
 
 $("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const text = inputEl.value.trim();
+  const text = $("input").value.trim();
   if (!text || state.busy) return;
-  inputEl.value = "";
+  $("input").value = "";
   state.thinking = "";
   $("thinking-bar").hidden = true;
   try {
@@ -540,17 +653,14 @@ $("composer").addEventListener("submit", async (e) => {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, attach_image: $("attach-image").checked }),
     });
-    if (!r.ok) {
-      toast("发送失败", await r.text());
-      return;
-    }
-    setBusy(true, "agent 正在处理…");
-  } catch (err) {
+    if (!r.ok) { toast("发送失败", await r.text()); return; }
+    setBusy(true, "AGENT 处理中");
+  } catch (_) {
     toast("发送失败", "后端没有响应，检查服务是否还在运行");
   }
 });
 
-inputEl.addEventListener("keydown", (e) => {
+$("input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     $("composer").requestSubmit();
@@ -560,15 +670,17 @@ inputEl.addEventListener("keydown", (e) => {
 $("btn-estop").onclick = async () => {
   try { await fetch("/api/estop", { method: "POST" }); } catch (_) { /* 忽略 */ }
   setBusy(false);
-  toast("已急停", "车已停止接收新动作；需要继续请再发指令");
+  toast("已急停", "车已停止接收新动作");
 };
 
 $("btn-reset").onclick = async () => {
   try {
     const r = await fetch("/api/reset", { method: "POST" });
     if (r.ok) {
-      chatEl.innerHTML = "";
+      $("chat").innerHTML = "";
+      state.chatItems = [];
       state.activity = [];
+      state.expandAll = false;
       renderActivity();
       closeAssistant();
       greet();
@@ -578,11 +690,10 @@ $("btn-reset").onclick = async () => {
 
 $("modal-allow").onclick = () => answerConfirm(true);
 $("modal-deny").onclick = () => answerConfirm(false);
-
 $("thinking-toggle").onclick = () => $("thinking-bar").classList.toggle("open");
 
 document.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && document.activeElement !== inputEl) {
+  if (e.code === "Space" && document.activeElement !== $("input")) {
     e.preventDefault();
     $("btn-estop").click();
   } else if (e.code === "Escape" && state.confirm) {
@@ -590,22 +701,21 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-/* ══════════════════ 前端错误不再静默 ══════════════════ */
+/* ══════════════ 前端错误不再静默 ══════════════ */
 window.addEventListener("error", (e) => {
   console.error(e.error || e.message);
-  addErrorCard("界面脚本出错", `${e.message} @ ${e.filename}:${e.lineno}`, "这是前端 bug。把这条信息发给开发者即可。");
+  addSystemError("界面脚本错误", `${e.message} @ ${e.filename}:${e.lineno}`, "这是前端 bug，把这条信息发给开发者。");
 });
 window.addEventListener("unhandledrejection", (e) => {
   console.error(e.reason);
   toast("请求失败", String(e.reason?.message || e.reason || ""));
 });
 
-/* ══════════════════ 启动 ══════════════════ */
+/* ══════════════ 启动 ══════════════ */
 function greet() {
-  makeMessage(
-    "assistant",
-    "我是小车 agent。告诉我目的地或要做的动作——我会先看画面和车况，再小步移动、每步确认。\n按 空格 可随时急停。"
-  );
+  makeMsg("agent", "操作台就绪。下达指令后我会先看画面与车况，再小步移动、每步回报。空格键急停。");
+  state.expandAll = true;
+  applyChatWindow();
 }
 
 async function boot() {
@@ -613,21 +723,17 @@ async function boot() {
 
   renderQuick();
   if (injected) {
-    // 服务端已经把状态/车况/历史塞进 HTML 了：同步渲染，首屏没有占位符闪烁
     renderStatus(injected.status || {});
     if (injected.snapshot) renderTelemetry(injected.snapshot);
+    if (injected.pending?.request) showConfirm(injected.pending.request);
   }
   renderActivity();
-  connectEvents();          // 先连事件流，别漏掉用户刚好发起的动作
-
-  // 刷新时如果还有待确认的请求，把弹窗复原（否则用户不知道 agent 在等他）
-  const pend = injected?.pending?.request;
-  if (pend) showConfirm(pend);
+  connectEvents();
 
   const hadHistory = injected && injected.history
     ? renderHistoryItems(injected.history)
     : await loadHistory();
-  if (!hadHistory) greet(); // 只有"空对话"才显示欢迎语
+  if (!hadHistory) greet();
 
   pollStatus();
   pollFrame();

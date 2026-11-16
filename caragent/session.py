@@ -209,6 +209,10 @@ class Session:
         await self.emit(Event.status(**{**self.status.to_dict(), "estop": True}))
         await self.emit(Event.assistant(f"🛑 {reason}，已停车。"))
 
+    def frame_for(self, call_id: str) -> bytes | None:
+        """工具当时看到的画面（没存过就返回 None）。"""
+        return self.ctx.frames.get(call_id) if self.ctx else None
+
     def pending_info(self) -> dict:
         return self._confirm.pending_info()
 
@@ -296,6 +300,7 @@ class Session:
                         "name": m.name or "",
                         "text": str(txt)[:400],
                         "ok": getattr(m, "status", "success") != "error",
+                        "duration_s": (getattr(m, "additional_kwargs", {}) or {}).get("duration_s"),
                     }
                 )
         return out

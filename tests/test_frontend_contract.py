@@ -90,6 +90,20 @@ def test_event_factories_produce_declared_types():
         assert isinstance(ev.to_dict()["data"], dict)
 
 
+def test_flash_targets_exist_in_html():
+    """对话结论要锚定到仪表：FIELD_RULES 里引用的每个 cell id 都必须真实存在。"""
+    import re as _re
+
+    js = _read("app.js")
+    html = _read("index.html")
+    html_ids = set(_re.findall(r'id="([^"]+)"', html))
+    block = js[js.index("const FIELD_RULES"): js.index("function anchorToInstruments")]
+    targets = set(_re.findall(r'"(tel-[a-z]+)"', block))
+    assert targets, "FIELD_RULES 里没找到任何 tel-* 目标"
+    missing = targets - html_ids
+    assert not missing, f"高亮目标在 HTML 里不存在: {sorted(missing)}"
+
+
 def test_no_hardcoded_absolute_urls_in_frontend():
     """前端不能写死 host:port（换端口就废了）。"""
     js = _read("app.js")

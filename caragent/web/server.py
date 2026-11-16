@@ -197,6 +197,15 @@ def create_app(session: Session | None = None) -> FastAPI:
             return Response(status_code=204)
         return Response(content=jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/frame/{call_id}.jpg")
+    async def api_frame_of_tool(call_id: str):
+        """工具当时真正看到的画面（用于在活动轨迹里贴缩略图）。"""
+        jpeg = sess().frame_for(call_id)
+        if not jpeg:
+            return Response(status_code=204)
+        return Response(content=jpeg, media_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=600"})
+
     @app.get("/api/tools")
     async def api_tools():
         """把工具签名暴露给 UI（"能力面板"），也方便调试。"""
