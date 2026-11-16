@@ -5,6 +5,10 @@ LLM 可插拔（当前 DeepSeek，换厂商只加一个文件）。
 
 ![界面](docs/screenshot.png)
 
+*上面是主界面；下面是危险动作的确认弹窗（含"刚刚做了什么"上下文与倒计时，刷新页面也会复原）：*
+
+![确认弹窗](docs/screenshot-confirm.png)
+
 ```
 用户说一句话 ──▶ LangGraph（agent ⇄ tools 循环）──▶ 小车
                       │

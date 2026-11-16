@@ -44,6 +44,8 @@ class ConfirmBroker:
         self.timeout_s = timeout_s
         self._pending: dict[str, tuple[asyncio.Event, dict]] = {}
         self._asks: dict[str, tuple[asyncio.Event, dict]] = {}
+        # 最近一个还没解决的确认请求：刷新页面时用它把弹窗复原
+        self._last_request: dict | None = None
 
     async def request(self, name: str, args: dict, summary: str) -> tuple[bool, str]:
         """返回 (是否批准, 决策来源)。"""
@@ -51,6 +53,13 @@ class ConfirmBroker:
         ev = asyncio.Event()
         box = {"approved": False}
         self._pending[req_id] = (ev, box)
+        self._last_request = {
+            "request_id": req_id,
+            "name": name,
+            "args": args,
+            "summary": summary,
+            "timeout_s": self.timeout_s,
+        }
         await self.emit(Event.confirm_request(req_id, name, args, summary, self.timeout_s))
         try:
             await asyncio.wait_for(ev.wait(), timeout=self.timeout_s)
@@ -61,6 +70,7 @@ class ConfirmBroker:
             await self.emit(Event.confirm_resolved(req_id, False, "timeout"))
         # 兜底清理，防止重复 resolve 泄漏
         self._pending.pop(req_id, None)
+        self._last_request = None
         return bool(box["approved"]), by
 
     def resolve(self, req_id: str, approved: bool) -> bool:
@@ -96,6 +106,14 @@ class ConfirmBroker:
         box["answer"] = str(answer)
         ev.set()
         return True
+
+    def pending_info(self) -> dict:
+        """给 UI/监控用：现在有没有待处理的确认或提问。"""
+        return {
+            "confirm": len(self._pending),
+            "question": len(self._asks),
+            "request": self._last_request,
+        }
 
     def reject_all(self) -> int:
         """会话结束时，把还挂着的确认全部拒绝（避免工具永远等着）。"""

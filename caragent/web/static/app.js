@@ -620,6 +620,10 @@ async function boot() {
   renderActivity();
   connectEvents();          // 先连事件流，别漏掉用户刚好发起的动作
 
+  // 刷新时如果还有待确认的请求，把弹窗复原（否则用户不知道 agent 在等他）
+  const pend = injected?.pending?.request;
+  if (pend) showConfirm(pend);
+
   const hadHistory = injected && injected.history
     ? renderHistoryItems(injected.history)
     : await loadHistory();

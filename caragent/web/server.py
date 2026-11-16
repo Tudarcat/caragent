@@ -89,6 +89,7 @@ def create_app(session: Session | None = None) -> FastAPI:
                 "status": {**si.status.to_dict(), "startup_error": state.get("startup_error")},
                 "snapshot": await si.snapshot_dict(),
                 "history": si.history(),
+                "pending": si.pending_info(),
             }
             # 注意 </script> 转义：history 里可能有用户输入的任意文本
             payload = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
@@ -109,6 +110,7 @@ def create_app(session: Session | None = None) -> FastAPI:
         d = s.status.to_dict()
         d["startup_error"] = state.get("startup_error")
         d["snapshot"] = await s.snapshot_dict()
+        d["pending"] = s.pending_info()
         d["config"] = {
             "robot_link": cfg.robot.link,
             "linear_max": cfg.robot.linear_max,

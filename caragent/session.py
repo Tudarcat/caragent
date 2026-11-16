@@ -209,6 +209,9 @@ class Session:
         await self.emit(Event.status(**{**self.status.to_dict(), "estop": True}))
         await self.emit(Event.assistant(f"🛑 {reason}，已停车。"))
 
+    def pending_info(self) -> dict:
+        return self._confirm.pending_info()
+
     def resolve_confirm(self, request_id: str, approved: bool) -> bool:
         ok = self._confirm.resolve(request_id, approved)
         return ok
