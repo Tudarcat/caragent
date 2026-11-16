@@ -96,7 +96,16 @@ class LimitsConfig(BaseModel):
 class DriveConfig(BaseModel):
     model_config = {"extra": "forbid"}
 
+    # 真车实测：停指令后约 1.5s 还在动，起始有 0.7~2.6s 死区
+    coast_s: float = 0.8
+    start_timeout_s: float = 6.0
+    settle_timeout_s: float = 4.0
+    servo_cycles: int = 3
     tolerance_m: float = 0.06
+    # 与系统提示词里的口径一致：<stop 禁止前进，<slow 只能慢速
+    stop_front_m: float = 0.35
+    slow_front_m: float = 0.80
+    slow_speed_mps: float = 0.10
     stall_timeout_s: float = 2.5
     stall_eps_m: float = 0.01
 

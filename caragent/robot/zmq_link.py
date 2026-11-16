@@ -50,15 +50,21 @@ class ZMQLink(RobotLink):
         import zmq
         import zmq.asyncio
 
-        self._ctx = zmq.asyncio.Context.instance()
+        # 用独立 Context，不碰全局单例：单例在进程生命周期/多次重建时容易踩到
+        # libzmq 的队列断言（fq.cpp:80），实测会把进程直接 core dump。
+        self._ctx = zmq.asyncio.Context()
         self._obs_sock = self._ctx.socket(zmq.SUB)
         self._obs_sock.setsockopt(zmq.SUBSCRIBE, b"obs")
-        self._obs_sock.setsockopt(zmq.CONFLATE, 1)  # 只留最新一帧，避免积压
-        self._obs_sock.setsockopt(zmq.RCVHWM, 2)
+        self._obs_sock.setsockopt(zmq.RCVHWM, 4)
+        self._obs_sock.setsockopt(zmq.LINGER, 0)
+        # 注意：不要用 CONFLATE=1。多帧报文 + CONFLATE 在 libzmq 里会触发
+        # "Assertion failed: !_more (src/fq.cpp:80)"，进程直接崩。
+        # 改成"收到一条后把积压全部倒掉"，效果一样但稳定。
         self._obs_sock.connect(self.obs_ep)
 
         self._act_sock = self._ctx.socket(zmq.PUB)
         self._act_sock.setsockopt(zmq.SNDHWM, 10)
+        self._act_sock.setsockopt(zmq.LINGER, 0)
         try:
             self._act_sock.bind(self.act_ep)
         except Exception as exc:  # noqa: BLE001
@@ -70,23 +76,39 @@ class ZMQLink(RobotLink):
     async def close(self) -> None:
         if self._task:
             self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
             self._task = None
-        for s in (self._obs_sock, self._act_sock):
-            if s is not None:
-                s.close(0)
+        for sock in (self._obs_sock, self._act_sock):
+            if sock is not None:
+                try:
+                    sock.close(0)
+                except Exception:  # noqa: BLE001
+                    pass
+        self._obs_sock = None
+        self._act_sock = None
+        if self._ctx is not None:
+            try:
+                self._ctx.term()
+            except Exception:  # noqa: BLE001
+                pass
+            self._ctx = None
 
     async def _rx_loop(self) -> None:
         import zmq
 
-        poller = zmq.asyncio.Poller()
-        poller.register(self._obs_sock, zmq.POLLIN)
         while True:
             try:
-                events = await poller.poll(timeout=200)
-                if not events:
-                    continue
-                _topic, payload = await self._obs_sock.recv_multipart()
-                self._latest = pickle.loads(payload)
+                frames = await self._obs_sock.recv_multipart()
+                # 倒掉积压：只保留最新一帧，等价于 CONFLATE 但没有它的坑
+                while True:
+                    try:
+                        frames = await self._obs_sock.recv_multipart(zmq.NOBLOCK)
+                    except zmq.Again:
+                        break
+                self._latest = pickle.loads(frames[-1])
                 self._latest_at = time.monotonic()
                 self._rx += 1
             except asyncio.CancelledError:

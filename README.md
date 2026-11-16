@@ -9,6 +9,10 @@ LLM 可插拔（当前 DeepSeek，换厂商只加一个文件）。
 
 ![确认弹窗](docs/screenshot-confirm.png)
 
+*真车运行（`--zmq`）：上方是 R550 的实时画面与遥测，活动轨迹里 `car_drive` 的 2.84s 是它真的走完 0.15 m 用的时间。*
+
+![真车运行](docs/screenshot-real.png)
+
 ```
 用户说一句话 ──▶ LangGraph（agent ⇄ tools 循环）──▶ 小车
                       │

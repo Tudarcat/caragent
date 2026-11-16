@@ -89,6 +89,11 @@ class MotionTools:
         self.lim = ctx.tools_cfg.limits
         self.dcfg = ctx.tools_cfg.drive
         self.tcfg = ctx.tools_cfg.turn
+        # 真车实测：停指令后约 1.5s 还在滑，起始有 0.7~2.6s 死区
+        self.coast_s = float(self.dcfg.coast_s)
+        self.start_timeout_s = float(self.dcfg.start_timeout_s)
+        self.settle_timeout_s = float(self.dcfg.settle_timeout_s)
+        self.servo_cycles = int(self.dcfg.servo_cycles)
 
     async def car_move(self, linear_mps: float, angular_rps: float, duration_s: float, reason: str) -> ToolResult:
         """开环：按固定速度持续指定时长，适合"往前挪一点看看"。"""
@@ -120,73 +125,151 @@ class MotionTools:
         )
 
     async def car_drive(self, distance_m: float, linear_mps: float = 0.12, reason: str = "移动指定距离") -> ToolResult:
-        """闭环：沿当前车头方向行驶指定距离（负值=倒车），到位自动停。"""
-        from ..robot.base import clamp, project_travel
+        """闭环：沿当前朝向走指定距离（odom 反馈）。正=前进，负=倒车。"""
+        from ..robot.base import clamp
 
-        ctx, dc = self.ctx, self.dcfg
+        ctx, tc = self.ctx, self.tcfg
         dist, dclip = clamp(float(distance_m), -self.lim.drive_max_distance_m, self.lim.drive_max_distance_m)
-        speed, _ = clamp(abs(float(linear_mps)), 0.03, self.max_v)
+        speed, sclip = clamp(abs(float(linear_mps)), 0.03, self.max_v)
         sign = 1.0 if dist >= 0 else -1.0
-        target = abs(dist)
+        dt = 1.0 / max(1.0, ctx.tools_cfg.loop_hz)
 
         deny = await _gate(ctx, "car_drive", {"distance_m": dist, "linear_mps": speed})
         if deny:
             return ToolResult(False, f"未执行：{deny}", {"denied": True}, reason=deny)
 
-        snap0 = await ctx.robot.snapshot()
-        p0, yaw0 = (snap0.x, snap0.y), snap0.yaw
-        dt = 1.0 / max(1.0, ctx.tools_cfg.loop_hz)
-        timeout = max(3.0, target / max(speed, 0.03) + 2.0)
+        s0 = await ctx.robot.snapshot()
+        h0 = s0.yaw
+        front = s0.front_m
+        # 前进时再确认一次前方净空（工具层第二道闸）
+        if sign > 0 and front < self.dcfg.stop_front_m + abs(dist):
+            return ToolResult(
+                False,
+                f"未执行：前方净空 {front:.2f} m，不够走 {abs(dist):.2f} m",
+                {"ok": False, "front_m": front},
+                reason=f"前方净空不足（{front:.2f} m）",
+            )
 
-        t0 = time.monotonic()
-        signed = 0.0   # 沿初始朝向的有符号位移（倒车为负）
-        progress = 0.0  # 沿"指令方向"的进度（永远为正，用于判断到没到）
-        last_val, last_t = 0.0, t0
-        stalled = False
-        interrupted: str | None = None
-        try:
-            while True:
-                if (interrupted := _stop_flag(ctx)) is not None:
-                    break
-                if time.monotonic() - t0 > timeout:
-                    interrupted = f"超时（>{timeout:.1f}s）"
-                    break
-                snap = await ctx.robot.snapshot()
-                signed = project_travel(p0, yaw0, (snap.x, snap.y))
-                progress = sign * signed
-                if progress >= target - dc.tolerance_m:
-                    break
-                if abs(progress - last_val) > dc.stall_eps_m:
-                    last_val, last_t = progress, time.monotonic()
-                elif time.monotonic() - last_t > dc.stall_timeout_s:
-                    stalled = True
-                    interrupted = "车被卡住（位移长时间不变，可能撞墙/受阻）"
-                    break
-                await ctx.robot.cmd(sign * speed, 0.0)
-                await asyncio.sleep(dt)
-        finally:
-            await ctx.robot.estop()
+        def measure(s):
+            dx, dy = s.x - s0.x, s.y - s0.y
+            return sign * (math.cos(h0) * dx + math.sin(h0) * dy)
 
-        arrived = abs(progress - target) <= max(dc.tolerance_m, 0.02)
+        # 前方净空紧张时把速度再压一档
+        if sign > 0 and front < self.dcfg.slow_front_m:
+            speed = min(speed, self.dcfg.slow_speed_mps)
+
+        r = await self._servo(
+            ctx,
+            measure=measure,
+            delta=lambda a, b: b - a,
+            command=lambda v: ctx.robot.cmd(sign * v, 0.0),
+            target=abs(dist),
+            rate_max=speed,
+            tol=self.dcfg.tolerance_m,
+            dt=dt,
+        )
+        got = r["total"]
+        arrived = abs(got - abs(dist)) <= self.dcfg.tolerance_m
+        note = r["interrupt"] or ("已到位" if arrived else "未到位")
         return ToolResult(
-            ok=interrupted is None and arrived,
-            summary=(
-                f"目标 {dist:+.2f} m，实际 {signed:+.2f} m，误差 {signed - dist:+.2f} m（{reason}）"
-            ),
-            reason=interrupted or ("已到位" if arrived else "未到位"),
+            ok=r["interrupt"] is None and arrived,
+            summary=f"目标 {dist:+.2f} m，实际 {sign*got:+.2f} m，误差 {sign*got - dist:+.2f} m（{reason}）",
+            reason=note,
             detail={
                 "target_m": round(dist, 3),
-                "traveled_m": round(signed, 3),
-                "progress_m": round(progress, 3),
-                "error_m": round(signed - dist, 3),
-                "tolerance_m": dc.tolerance_m,
-                "speed_mps": round(speed, 3),
+                "achieved_m": round(sign * got, 3),
+                # traveled_m 是带符号位移（倒车为负）；progress_m 是沿指令方向的进度
+                "traveled_m": round(sign * got, 3),
+                "progress_m": round(got, 3),
+                "error_m": round(sign * got - dist, 3),
+                "tolerance_m": self.dcfg.tolerance_m,
+                "linear_mps": round(speed, 3),
                 "arrived": arrived,
-                "stalled": stalled,
-                "duration_s": round(time.monotonic() - t0, 2),
+                "cycles": r["cycles"],
+                "onset_s": r["onset_s"],
+                "duration_s": r["duration_s"],
+                "front_before_m": round(front, 2),
                 "clipped_m": round(dclip, 3),
+                "clipped_speed": round(sclip, 3),
             },
         )
+
+    async def _servo(self, ctx, measure, delta, command, target, rate_max, tol, dt) -> dict:
+        """通用闭环伺服：等起转 -> 提前刹车 -> 等停稳 -> 量误差 -> 补偿。
+
+        真车实测特性：下发到起转有 0.7~2.6s 死区，停指令后滑行约 1.5s。
+        所以不能"发命令等固定时间"，必须按滑行量提前刹车，并在停稳后重新测量。
+        """
+        total = 0.0            # 累计变化量（含滑行）
+        _s0 = await ctx.robot.snapshot()
+        prev = measure(_s0)
+        cycles = 0
+        t_begin = time.monotonic()
+        interrupt: str | None = None
+        onset: float | None = None
+
+        while cycles < self.servo_cycles:
+            remaining = target - total
+            if abs(remaining) <= tol:
+                break
+            cycles += 1
+            sign = 1.0 if remaining > 0 else -1.0
+            # 目标速率：按"滑行时间内正好走完剩余一半"来定，越小越稳
+            want = abs(remaining) / max(0.2, 2.0 * self.coast_s)
+            rate = min(rate_max, max(0.10, want))
+            # 预计刹车后还会滑行这么多；但最多只占剩余量的 45%，
+            # 否则小目标会被"一步都不发就判刹车"卡住
+            brake = min(rate * self.coast_s, 0.45 * abs(remaining))
+
+            started = False
+            t_cmd = time.monotonic()
+            while True:
+                if (interrupt := _stop_flag(ctx)) is not None:
+                    break
+                s = await ctx.robot.snapshot()
+                total += delta(prev, measure(s))
+                prev = measure(s)
+                el = time.monotonic() - t_cmd
+                # 用线速度/角速度的合成判断"动没动"，对旋转和直行都成立
+                cur_rate = math.hypot(float(getattr(s, "v", 0.0)), float(getattr(s, "w", 0.0)))
+                if not started and cur_rate > 0.02:
+                    started = True
+                    if onset is None:
+                        onset = el
+                if target - total <= brake:
+                    # 剩余量 ≤ 预计滑行量，该松手了
+                    break
+                if not started and el > self.start_timeout_s:
+                    interrupt = f"起始死区超过 {self.start_timeout_s:.1f}s，底盘没响应"
+                    break
+                if el > 20.0:
+                    interrupt = "单段超时（>20s）"
+                    break
+                await command(sign * rate)
+                await asyncio.sleep(dt)
+            if interrupt:
+                break
+            await ctx.robot.estop()
+            # 等停稳，再量最终位置
+            t_settle = time.monotonic()
+            while time.monotonic() - t_settle < self.settle_timeout_s:
+                s = await ctx.robot.snapshot()
+                total += delta(prev, measure(s))
+                prev = measure(s)
+                moving = abs(getattr(s, "w", 0.0)) > 0.02 or abs(getattr(s, "v", 0.0)) > 0.01
+                if not moving and time.monotonic() - t_settle > 0.35:
+                    break
+                await asyncio.sleep(dt)
+
+        await ctx.robot.estop()
+        return {
+            "total": total,
+            "error": target - total,
+            "cycles": cycles,
+            "onset_s": round(onset, 2) if onset is not None else None,
+            "duration_s": round(time.monotonic() - t_begin, 2),
+            "interrupt": interrupt,
+        }
 
     async def car_turn(self, angle_deg: float, angular_rps: float = 0.45, reason: str = "转向") -> ToolResult:
         """闭环：原地旋转指定角度。正=左转（逆时针），负=右转。"""
@@ -196,51 +279,43 @@ class MotionTools:
         ang, aclip = clamp(float(angle_deg), -self.lim.turn_max_angle_deg, self.lim.turn_max_angle_deg)
         rate, _ = clamp(abs(float(angular_rps)), 0.10, self.max_w)
         sign = 1.0 if ang >= 0 else -1.0
-        target_rad = math.radians(abs(ang))
         tol_rad = math.radians(tc.tolerance_deg)
+        dt = 1.0 / max(1.0, ctx.tools_cfg.loop_hz)
 
         deny = await _gate(ctx, "car_turn", {"angle_deg": ang, "angular_rps": rate})
         if deny:
             return ToolResult(False, f"未执行：{deny}", {"denied": True}, reason=deny)
 
-        snap0 = await ctx.robot.snapshot()
-        prev_yaw = snap0.yaw
-        accum = 0.0
-        dt = 1.0 / max(1.0, ctx.tools_cfg.loop_hz)
-        timeout = max(3.0, target_rad / rate + 2.0)
-        t0 = time.monotonic()
-        interrupted: str | None = None
-        try:
-            while True:
-                if (interrupted := _stop_flag(ctx)) is not None:
-                    break
-                if time.monotonic() - t0 > timeout:
-                    interrupted = f"超时（>{timeout:.1f}s）"
-                    break
-                snap = await ctx.robot.snapshot()
-                accum += yaw_delta(prev_yaw, snap.yaw)
-                prev_yaw = snap.yaw
-                if abs(accum) >= target_rad - tol_rad:
-                    break
-                await ctx.robot.cmd(0.0, sign * rate)
-                await asyncio.sleep(dt)
-        finally:
-            await ctx.robot.estop()
-
-        got = math.degrees(sign * accum)
-        arrived = abs(abs(accum) - target_rad) <= max(tol_rad, math.radians(2.0))
+        s0 = await ctx.robot.snapshot()
+        r = await self._servo(
+            ctx,
+            measure=lambda s: sign * s.yaw,
+            delta=lambda a, b: yaw_delta(a, b),
+            command=lambda w: ctx.robot.cmd(0.0, sign * w),
+            target=math.radians(abs(ang)),
+            rate_max=rate,
+            tol=tol_rad,
+            dt=dt,
+        )
+        got = math.degrees(r["total"])
+        arrived = abs(got - abs(ang)) <= tc.tolerance_deg
+        note = r["interrupt"] or ("已到位" if arrived else "未到位")
+        speed = math.dist((s0.x, s0.y), ((await ctx.robot.snapshot()).x, (await ctx.robot.snapshot()).y))
         return ToolResult(
-            ok=interrupted is None and arrived,
-            summary=f"目标 {ang:+.1f}°，实际 {got:+.1f}°，误差 {got - ang:+.1f}°（{reason}）",
-            reason=interrupted or ("已到位" if arrived else "未到位"),
+            ok=r["interrupt"] is None and arrived,
+            summary=f"目标 {ang:+.1f}°，实际 {sign*got:+.1f}°，误差 {sign*got - ang:+.1f}°（{reason}）",
+            reason=note,
             detail={
                 "target_deg": round(ang, 2),
-                "achieved_deg": round(got, 2),
-                "error_deg": round(got - ang, 2),
+                "achieved_deg": round(sign * got, 2),
+                "error_deg": round(sign * got - ang, 2),
                 "tolerance_deg": tc.tolerance_deg,
                 "rate_rps": round(rate, 3),
                 "arrived": arrived,
-                "duration_s": round(time.monotonic() - t0, 2),
+                "cycles": r["cycles"],
+                "onset_s": r["onset_s"],
+                "duration_s": r["duration_s"],
+                "pose_drift_m": round(speed, 3),
                 "clipped_deg": round(aclip, 2),
             },
         )
