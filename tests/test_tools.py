@@ -1,0 +1,200 @@
+"""工具层测试：参数约束、闭环精度、确认闸门、取消语义。
+
+这些是全项目最容易"看起来没问题、上实车出事"的地方，所以测细一点。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+
+import pytest
+
+from caragent.tools.content import ToolResult, build_content
+
+
+# ---------------------------------------------------------------- schema
+def test_schema_carries_runtime_limits(tools):
+    """模型看到的 JSON Schema 里必须带着配置里的硬上限。"""
+    s = tools["car_move"].args_schema.model_json_schema()
+    p = s["properties"]
+    assert p["linear_mps"]["minimum"] == -0.30
+    assert p["linear_mps"]["maximum"] == 0.30
+    assert p["duration_s"]["maximum"] == 8.0
+    assert "reason" in s["required"]
+
+    s2 = tools["car_turn"].args_schema.model_json_schema()
+    assert s2["properties"]["angle_deg"]["minimum"] == -180.0
+    assert s2["properties"]["angle_deg"]["maximum"] == 180.0
+
+
+def test_schema_rejects_out_of_range(tools):
+    """超范围参数应该在工具边界就被拒（并由 agent 转成纠错消息）。"""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        tools["car_move"].args_schema(linear_mps=5.0, angular_rps=0.0, duration_s=1.0, reason="x")
+    with pytest.raises(ValidationError):
+        tools["car_turn"].args_schema(angle_deg=999.0, angular_rps=0.4, reason="x")
+
+
+# ---------------------------------------------------------------- 运动
+async def test_schema_blocks_over_limit_before_clamp(tools):
+    """超限参数在 schema 层就被拒（模型会收到可读的纠错消息，改参数重试）。"""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        await tools["car_move"].ainvoke({"linear_mps": 9.9, "angular_rps": 0.0, "duration_s": 0.2, "reason": "x"})
+
+
+async def test_motion_clamp_is_second_line_of_defense(ctx):
+    """绕过 schema 直接调方法时，clamp 仍然生效并如实报告截断量。"""
+    from caragent.tools.motion import MotionTools
+
+    ctx.tools_cfg.confirm.enabled = False  # 本用例只测 clamp，不测确认
+    r = await MotionTools(ctx).car_move(linear_mps=9.9, angular_rps=0.0, duration_s=0.1, reason="测试截断")
+    assert r.detail["applied"]["linear_mps"] == pytest.approx(0.30)
+    assert r.detail["clipped"]["linear"] > 9.0
+
+
+async def test_car_drive_reaches_distance(tools, link):
+    before = await link.snapshot()
+    r = await tools["car_drive"].ainvoke({"distance_m": 0.5, "linear_mps": 0.15, "reason": "测距"})
+    after = await link.snapshot()
+    assert r.ok, r.summary
+    assert r.detail["arrived"] is True
+    assert abs(r.detail["error_m"]) <= 0.08
+    assert after.x > before.x + 0.35
+
+
+async def test_car_drive_backwards(tools, link):
+    await tools["car_drive"].ainvoke({"distance_m": 0.3, "linear_mps": 0.12, "reason": "先往前"})
+    x1 = (await link.snapshot()).x
+    r = await tools["car_drive"].ainvoke({"distance_m": -0.2, "linear_mps": 0.12, "reason": "倒车"})
+    x2 = (await link.snapshot()).x
+    assert r.ok and r.detail["arrived"] is True
+    assert r.detail["traveled_m"] < 0          # 有符号位移：倒车为负
+    assert r.detail["progress_m"] > 0          # 沿指令方向的进度为正
+    assert x2 < x1
+
+
+async def test_car_turn_quarter(tools, link):
+    r = await tools["car_turn"].ainvoke({"angle_deg": 90.0, "angular_rps": 0.6, "reason": "左转测试"})
+    snap = await link.snapshot()
+    assert r.detail["achieved_deg"] == pytest.approx(90.0, abs=6.0)
+    assert math.degrees(snap.yaw) == pytest.approx(90.0, abs=8.0)
+
+
+async def test_car_stop_sets_cancel(tools, ctx):
+    assert not ctx.cancel.is_set()
+    r = await tools["car_stop"].ainvoke({"reason": "测试急停"})
+    assert r.ok and ctx.cancel.is_set()
+
+
+async def test_unknown_tool_args_get_validation_error(tools):
+    with pytest.raises(Exception):
+        await tools["car_wait"].ainvoke({"seconds": 1.0})  # 缺 reason
+
+
+# ---------------------------------------------------------------- 确认闸门
+async def test_dangerous_move_requires_confirmation(tools, ctx):
+    """危险动作必须挂起等人确认；拒绝后不执行。"""
+    rec = ctx.recorder  # type: ignore[attr-defined]
+    task = asyncio.create_task(
+        tools["car_move"].ainvoke(
+            {"linear_mps": 0.28, "angular_rps": 0.0, "duration_s": 1.0, "reason": "超速测试"}
+        )
+    )
+    # 等出现 confirm_request
+    for _ in range(200):
+        if rec.of("confirm_request"):
+            break
+        await asyncio.sleep(0.01)
+    reqs = rec.of("confirm_request")
+    assert reqs, "没有弹出确认请求"
+    rid = reqs[0].data["request_id"]
+    assert "线速度" in reqs[0].data["summary"]
+
+    assert ctx.confirm.resolve(rid, False) is True
+    r = await asyncio.wait_for(task, timeout=5)
+    assert r.ok is False
+    assert "操作员拒绝" in r.reason and "线速度" in r.reason
+
+
+async def test_confirmation_approved_executes(tools, ctx):
+    rec = ctx.recorder  # type: ignore[attr-defined]
+    task = asyncio.create_task(
+        tools["car_move"].ainvoke(
+            {"linear_mps": 0.28, "angular_rps": 0.0, "duration_s": 0.2, "reason": "批准后执行"}
+        )
+    )
+    for _ in range(200):
+        if rec.of("confirm_request"):
+            break
+        await asyncio.sleep(0.01)
+    ctx.confirm.resolve(rec.of("confirm_request")[0].data["request_id"], True)
+    r = await asyncio.wait_for(task, timeout=10)
+    assert r.ok is True
+
+
+async def test_confirmation_timeout_denies(tools, ctx):
+    """超时按拒绝处理（安全优先），不能默默执行。"""
+    ctx.confirm.timeout_s = 0.3
+    r = await tools["car_move"].ainvoke(
+        {"linear_mps": 0.28, "angular_rps": 0.0, "duration_s": 0.2, "reason": "超时测试"}
+    )
+    assert r.ok is False and "超时" in (r.reason or "")
+
+
+async def test_safe_move_needs_no_confirmation(tools, ctx):
+    rec = ctx.recorder  # type: ignore[attr-defined]
+    r = await tools["car_move"].ainvoke(
+        {"linear_mps": 0.10, "angular_rps": 0.0, "duration_s": 0.2, "reason": "安全动作"}
+    )
+    assert r.ok is True
+    assert not rec.of("confirm_request")
+
+
+# ---------------------------------------------------------------- 感知
+async def test_car_state_has_clearance(tools):
+    r = await tools["car_state"].ainvoke({})
+    assert r.ok
+    assert r.detail["pose_m"]["x"] == pytest.approx(0.5, abs=0.01)
+    assert r.detail["clearance_m"]["left"] == pytest.approx(0.9, abs=0.05)
+
+
+async def test_car_look_attaches_image(tools):
+    r = await tools["car_look"].ainvoke({"what": "front"})
+    assert r.ok and len(r.images) == 1
+    assert r.images[0][:2] == b"\xff\xd8"  # JPEG SOI
+    r2 = await tools["car_look"].ainvoke({"what": "both"})
+    assert len(r2.images) == 2
+
+
+# ---------------------------------------------------------------- 内容块
+def test_build_content_blocks():
+    r = ToolResult(True, "完成", {"a": 1}, images=[b"\xff\xd8x"])
+    blocks = build_content(r)
+    assert blocks[0]["type"] == "text" and "完成" in blocks[0]["text"]
+    assert blocks[1]["type"] == "image_url"
+    assert blocks[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+async def test_ask_human_timeout(tools, ctx):
+    ctx.confirm.timeout_s = 0.3
+    r = await tools["ask_human"].ainvoke({"question": "往哪边走？", "options": ["左", "右"]})
+    assert r.ok is False
+    assert r.detail["by"] == "timeout"
+
+
+async def test_ask_human_answered(tools, ctx):
+    rec = ctx.recorder  # type: ignore[attr-defined]
+    task = asyncio.create_task(tools["ask_human"].ainvoke({"question": "走吗？", "options": ["走", "停"]}))
+    for _ in range(200):
+        if rec.of("question_request"):
+            break
+        await asyncio.sleep(0.01)
+    rid = rec.of("question_request")[0].data["request_id"]
+    assert ctx.confirm.answer(rid, "走") is True
+    r = await asyncio.wait_for(task, timeout=5)
+    assert r.ok and r.detail["answer"] == "走"

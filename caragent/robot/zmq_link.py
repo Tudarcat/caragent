@@ -1,0 +1,165 @@
+"""接 smolvla 项目的 `ros_bridge.py`（ZMQ）。
+
+链路：
+    [容器 py3.10] ros_bridge.py ──obs(pickle)──▶ 5541 ──▶ 本文件
+                  ros_bridge.py ◀──act(pickle)── 5542 ◀── 本文件
+
+约定（与 smolvla/r550_vla/ros2/ros_bridge.py 对齐）：
+* bridge **bind** obs 端口（5541），我们 connect；
+* 我们 **bind** act 端口（5542），bridge connect；
+* 报文是 pickle，obs 里含 image_jpeg / scan / v,w / pose。
+
+⚠ 端口谁 bind 谁 connect 是写死的：如果两边都 bind，第二次会报
+`Address already in use`；都 connect 则永远不会转发。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import pickle
+import time
+
+import numpy as np
+
+from .base import RobotLink, RobotSnapshot, clamp, jpeg_from_bgr, now
+from .lidar_render import render_polar
+
+log = logging.getLogger(__name__)
+
+
+class ZMQLink(RobotLink):
+    def __init__(self, robot_cfg) -> None:
+        super().__init__(robot_cfg)
+        c = robot_cfg.zmq
+        self.obs_ep = c.obs_endpoint
+        self.act_ep = c.act_endpoint
+        self.stale_s = float(c.stale_s)
+        self._ctx = None
+        self._obs_sock = None
+        self._act_sock = None
+        self._task: asyncio.Task | None = None
+        self._latest: dict | None = None
+        self._latest_at = 0.0
+        self._seq = 0
+        self._rx = 0
+        self._errors = 0
+
+    async def start(self) -> None:
+        import zmq
+        import zmq.asyncio
+
+        self._ctx = zmq.asyncio.Context.instance()
+        self._obs_sock = self._ctx.socket(zmq.SUB)
+        self._obs_sock.setsockopt(zmq.SUBSCRIBE, b"obs")
+        self._obs_sock.setsockopt(zmq.CONFLATE, 1)  # 只留最新一帧，避免积压
+        self._obs_sock.setsockopt(zmq.RCVHWM, 2)
+        self._obs_sock.connect(self.obs_ep)
+
+        self._act_sock = self._ctx.socket(zmq.PUB)
+        self._act_sock.setsockopt(zmq.SNDHWM, 10)
+        try:
+            self._act_sock.bind(self.act_ep)
+        except Exception as exc:  # noqa: BLE001
+            log.error("act 端口 %s 绑定失败：%s（是不是 smolvla 的 policy_server 还占着？）", self.act_ep, exc)
+            raise
+        self._task = asyncio.create_task(self._rx_loop(), name="zmq-link-rx")
+        log.info("ZMQLink: obs=%s  act=%s", self.obs_ep, self.act_ep)
+
+    async def close(self) -> None:
+        if self._task:
+            self._task.cancel()
+            self._task = None
+        for s in (self._obs_sock, self._act_sock):
+            if s is not None:
+                s.close(0)
+
+    async def _rx_loop(self) -> None:
+        import zmq
+
+        poller = zmq.asyncio.Poller()
+        poller.register(self._obs_sock, zmq.POLLIN)
+        while True:
+            try:
+                events = await poller.poll(timeout=200)
+                if not events:
+                    continue
+                _topic, payload = await self._obs_sock.recv_multipart()
+                self._latest = pickle.loads(payload)
+                self._latest_at = time.monotonic()
+                self._rx += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self._errors += 1
+                log.warning("obs 解析失败（第 %d 次）：%s", self._errors, exc)
+                await asyncio.sleep(0.1)
+
+    # ---------------- 感知 ----------------
+    async def snapshot(self) -> RobotSnapshot:
+        if self._latest is None:
+            return RobotSnapshot(t=now(), stale=True, extra={"source": "zmq", "reason": "还没收到 obs"})
+
+        age = time.monotonic() - self._latest_at
+        stale = age > self.stale_s
+        d = self._latest
+        pose = d.get("pose") or {}
+        scan = d.get("scan") or {}
+        lidar_jpeg = None
+        ranges = scan.get("ranges")
+        if ranges is not None and len(ranges) > 0:
+            lidar_jpeg = jpeg_from_bgr(
+                render_polar(
+                    np.asarray(ranges, dtype=np.float32),
+                    float(scan.get("angle_min", -math.pi)),
+                    float(scan.get("angle_increment", 2 * math.pi / max(len(ranges), 1))),
+                ),
+                quality=80,
+            )
+
+        snap = RobotSnapshot(
+            t=now(),
+            v=float(d.get("v", 0.0)),
+            w=float(d.get("w", 0.0)),
+            x=float(pose.get("x", 0.0)),
+            y=float(pose.get("y", 0.0)),
+            yaw=float(pose.get("yaw", 0.0)),
+            image_jpeg=d.get("image_jpeg"),
+            lidar_jpeg=lidar_jpeg,
+            stale=stale,
+            extra={
+                "source": "zmq",
+                "age_s": round(age, 3),
+                "rx_packets": self._rx,
+                "clearance": pose.get("clearance") or {},
+            },
+        )
+        # bridge 已经算好了三向净空就复用（避免两套算法不一致）
+        cl = pose.get("clearance") or {}
+        if cl:
+            snap.front_m = float(cl.get("front", math.inf))
+            snap.left_m = float(cl.get("left", math.inf))
+            snap.right_m = float(cl.get("right", math.inf))
+        return snap
+
+    # ---------------- 下发指令 ----------------
+    async def _send(self, v: float, w: float) -> None:
+        if self._act_sock is None:
+            return
+        self._seq += 1
+        payload = pickle.dumps(
+            {"v": float(v), "w": float(w), "seq": self._seq, "t": time.time()}, protocol=5
+        )
+        await self._act_sock.send_multipart([b"act", payload])
+
+    async def cmd(self, linear: float, angular: float) -> None:
+        v, _ = clamp(float(linear), -self.cfg.linear_max, self.cfg.linear_max)
+        w, _ = clamp(float(angular), -self.cfg.angular_max, self.cfg.angular_max)
+        await self._send(v, w)
+
+    async def estop(self) -> None:
+        # 连发几帧零速度：UDP/TCP 都可能丢，宁可多发
+        for _ in range(max(1, self.cfg.stop_repeat)):
+            await self._send(0.0, 0.0)
+            await asyncio.sleep(0.02)

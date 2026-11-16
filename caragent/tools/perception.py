@@ -1,0 +1,83 @@
+"""感知类工具：car_state（数值，最省 token）/ car_look（画面）。
+
+一张图最多 1024 tokens，而 car_state 只要几十个。所以把"看"和"读"分开：
+模型需要精确定位时用 car_state，需要理解场景时用 car_look。
+"""
+
+from __future__ import annotations
+
+import math
+
+from .content import ToolResult
+from .context import ToolContext
+
+DEG = 180.0 / math.pi
+
+
+class PerceptionTools:
+    def __init__(self, ctx: ToolContext) -> None:
+        self.ctx = ctx
+
+    async def car_state(self) -> ToolResult:
+        """读取车况：位置、朝向、速度、正前/左/右净空。不含图像。"""
+        snap = await self.ctx.robot.snapshot()
+        if snap.stale:
+            return ToolResult(
+                False,
+                "读不到车况：链路数据过期或小车未连接（先别动，检查连接）。",
+                {"stale": True, **snap.extra},
+                reason="stale",
+            )
+        d = snap.describe()
+        front = snap.front_m
+        if math.isfinite(front):
+            front_txt = f"{front:.2f} m"
+            if front < 0.35:
+                d["warning"] = "正前方 <0.35m，不要前进，考虑转向或倒车"
+            elif front < 0.8:
+                d["warning"] = "正前方 <0.8m，若前进请用 ≤0.10 m/s"
+        else:
+            front_txt = "未知"
+        summary = (
+            f"位置({snap.x:+.2f},{snap.y:+.2f})m 朝向{snap.yaw * DEG:+.0f}° "
+            f"线速度{snap.v:+.2f}m/s 角速度{snap.w:+.2f}rad/s 前方净空{front_txt}"
+        )
+        return ToolResult(True, summary, d, reason="ok")
+
+    async def car_look(self, what: str = "front", reason: str = "") -> ToolResult:
+        """看一眼画面（front=相机 / lidar=雷达极坐标 / both=两张）。"""
+        snap = await self.ctx.robot.snapshot()
+        if snap.stale:
+            return ToolResult(
+                False,
+                "取不到画面：链路数据过期或小车未连接。",
+                {"stale": True, **snap.extra},
+                reason="stale",
+            )
+
+        want = (what or "front").lower().strip()
+        images: list[bytes] = []
+        tags: list[str] = []
+        if want in ("front", "both", "camera", "rgb") and snap.image_jpeg:
+            images.append(snap.image_jpeg)
+            tags.append("相机前视")
+            self.ctx.last_image_jpeg = snap.image_jpeg
+        if want in ("lidar", "both", "scan") and snap.lidar_jpeg:
+            images.append(snap.lidar_jpeg)
+            tags.append("雷达极坐标图（底部=近，左右=两侧空间）")
+
+        if not images:
+            return ToolResult(
+                False,
+                f"没有拿到 {what} 画面（该路数据未接入）。",
+                {"requested": what},
+                reason="no_image",
+            )
+        front_txt = f"{snap.front_m:.2f} m" if math.isfinite(snap.front_m) else "未知"
+        return ToolResult(
+            True,
+            f"已附上 {'、'.join(tags)}（{len(images)} 张）。前方净空 {front_txt}。",
+            {"attached": tags, "pose_m": snap.describe().get("pose_m"), "reason": reason},
+            reason="ok",
+            images=images,
+        )

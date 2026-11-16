@@ -1,0 +1,83 @@
+# 小车 agent 配置
+# 改这里就行，代码不用动。环境变量 CARAGENT_CONFIG 可指向别的 yaml。
+
+llm:
+  # provider 决定用哪个适配器（caragent/llm/registry.py 里注册的名字）
+  provider: deepseek
+  # DeepSeek 官方当前的多模态模型；旧名 deepseek-v4-flash-vision-exp 仍兼容
+  model: deepseek-flash
+  base_url: https://api.deepseek.com
+  # key 的查找顺序：环境变量 -> .env -> 下面这个 toml 的 api_key 字段
+  api_key_env: DEEPSEEK_API_KEY
+  api_key_file: ~/.deepseek/config.toml
+  temperature: 0.2
+  max_tokens: 2048
+  timeout_s: 120
+  # 一轮对话里最多几次"模型 -> 工具 -> 模型"往返，防止死循环
+  max_rounds: 12
+
+robot:
+  # fake: 本地仿真的走廊（没车也能开发/演示）；zmq: 连 smolvla 项目的 ros_bridge
+  link: fake
+  # 硬上限：工具层面会 clamp，越小越安全
+  linear_max: 0.30
+  angular_max: 0.90
+  # 停止指令连发次数（防止丢包）
+  stop_repeat: 3
+
+  zmq:
+    obs_endpoint: tcp://127.0.0.1:5541
+    act_endpoint: tcp://127.0.0.1:5542
+    # obs 超过这个时间没更新就当链路断了（不发新指令）
+    stale_s: 1.0
+
+  fake:
+    corridor_width_m: 1.8
+    corridor_length_m: 12.0
+    # 假的推理/链路延迟，让时序更接近真车
+    latency_ms: 60
+    image_width: 640
+    image_height: 480
+
+tools:
+  # —— 需要人工确认的阈值（"危险动作确认"）——
+  confirm:
+    linear_above: 0.20      # m/s
+    angular_above: 0.60     # rad/s
+    duration_above: 4.0     # s
+    distance_above: 1.0     # m
+    angle_above: 90.0       # deg
+    # 没有任何一条超过阈值时，动作直接执行
+    enabled: true
+    # 确认等待上限，超时按"拒绝"处理
+    timeout_s: 60
+
+  # —— 参数硬上限（超出直接 clamp 并如实报告）——
+  limits:
+    move_max_duration_s: 8.0
+    drive_max_distance_m: 5.0
+    turn_max_angle_deg: 180.0
+    wait_max_s: 15.0
+
+  drive:
+    tolerance_m: 0.06
+    stall_timeout_s: 2.5
+    stall_eps_m: 0.01
+  turn:
+    tolerance_deg: 4.0
+  # 闭环动作的循环频率
+  loop_hz: 20
+
+vision:
+  # 用户每次发言时，自动附上一张当前视角的图（让模型一开始就"看见"）
+  attach_on_user_turn: true
+  # 是否同时附上雷达极坐标图（第二张图，能看出左右空间）
+  include_lidar: false
+  jpeg_quality: 80
+  max_side: 1024
+
+web:
+  host: 127.0.0.1
+  port: 8848
+  # 顶栏实时画面刷新频率
+  live_view_hz: 2.0
