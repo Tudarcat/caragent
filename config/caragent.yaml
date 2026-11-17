@@ -38,7 +38,7 @@ ros:
     acc_angular: 2.0
 
 robot:
-  # fake: 本地仿真的走廊（没车也能开发/演示）；zmq: 连 smolvla 项目的 ros_bridge
+  # fake: 本地仿真的走廊（没车也能开发/演示）；zmq: 连本项目 ros/ros_bridge.py 起的桥接
   link: fake
   # 硬上限：工具层面会 clamp，越小越安全
   linear_max: 0.40
