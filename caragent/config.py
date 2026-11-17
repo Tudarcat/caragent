@@ -138,16 +138,55 @@ class VisionConfig(BaseModel):
     max_side: int = 1024
 
 
+class BridgeConfig(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    rate_hz: float = 10.0
+
+
+class ShaperConfig(BaseModel):
+    """速度整形器/安全层的参数（ros/cmd_shaper.py 由 scripts/run_shaper.sh 传进来）。"""
+
+    model_config = {"extra": "forbid"}
+
+    max_linear: float = 0.5
+    max_angular: float = 1.2
+    max_reverse: float = 0.25
+    safety_stop_m: float = 0.25
+    watchdog_s: float = 0.5
+    rate_hz: float = 20.0
+    acc_linear: float = 0.8
+    acc_angular: float = 2.0
+
+
+class RosConfig(BaseModel):
+    """ROS 侧的话题/端口。桥接、整形器、诊断脚本都读这一份，避免两处配置漂移。"""
+
+    model_config = {"extra": "forbid"}
+
+    domain_id: int = 42
+    image: str = "/image_raw/compressed"
+    image_is_compressed: bool = True
+    lidar: str = "/scan"
+    odom: str = "/odom"
+    cmd_raw: str = "/cmd_vel_raw"
+    cmd_out: str = "/cmd_vel"
+    bridge: BridgeConfig = Field(default_factory=BridgeConfig)
+    shaper: ShaperConfig = Field(default_factory=ShaperConfig)
+
+
 class WebConfig(BaseModel):
     model_config = {"extra": "forbid"}
 
     host: str = "127.0.0.1"
-    port: int = 8848
+    port: int = 8850
     live_view_hz: float = 2.0
 
 
 class AppConfig(BaseModel):
     model_config = {"extra": "forbid"}
+
+    ros: RosConfig = Field(default_factory=RosConfig)
 
     llm: LLMConfig = Field(default_factory=LLMConfig)
     robot: RobotConfig = Field(default_factory=RobotConfig)

@@ -25,26 +25,66 @@ LLM 可插拔（当前 DeepSeek，换厂商只加一个文件）。
 
 ## 快速开始
 
+**这个仓库是自包含的**：车端连接、桥接、整形器、agent 都在这里，不用去别的项目目录。
+
 ```bash
 cd /home/ydwu/桌面/ml/caragent
 export PY=/home/ydwu/ml/ml_venv_uv/bin/python
 
-# 1) 自检：配置 / key / 模型能力 / 链路 / 工具
-$PY -m caragent.cli --fake --check
+# ① 不接车，先用仿真车把界面和提示词调通
+./scripts/up.sh --fake          # → http://127.0.0.1:8850
 
-# 2) 起界面（仿真车 + 假模型，不花钱）
-CARAGENT_LLM_PROVIDER=fake $PY -m caragent.cli --fake
-#   打开 http://127.0.0.1:8848
+# ② 接实车：先看车通不通，再起车端，最后一键拉起全套
+./scripts/car.sh check          # 网络 / SSH / 车端 ROS / 容器 / DDS 发现
+./scripts/car.sh start          # 在小车上起底盘 + 雷达 + 相机
+./scripts/up.sh                 # 桥接 + 整形器 + agent
+./scripts/up.sh --car           # 或者一行搞定：车端没起就顺手起了
 
-# 3) 接真实 DeepSeek（用 ~/.deepseek/config.toml 里的 key）
-$PY -m caragent.cli --fake          # 先用仿真车试真实模型
-
-# 4) 接实车（需要先按 smolvla 项目启动 ros_bridge + cmd_shaper）
-$PY -m caragent.cli --zmq
-
-# 5) 不开浏览器，终端里跑一轮
-$PY -m caragent.cli --chat "往前走半米，然后告诉我你看到了什么"
+# ③ 收工
+./scripts/down.sh               # 只停本机三件套（车端留着，下次起来快）
+./scripts/down.sh --car         # 连车端一起停，并清理 DDS 共享内存
 ```
+
+> 第一次在新机器上跑，先 `./scripts/install_deps.sh` 给容器补 pyzmq。
+
+### 脚本一览
+
+| 脚本 | 干什么 |
+|---|---|
+| `scripts/car.sh check` | 全面诊断：网络 / SSH / 车端 ROS / 本机容器 / DDS 发现 |
+| `scripts/car.sh start` | 在小车上起底盘 + 雷达 + 相机（`chassis`/`lidar`/`camera` 可单独起） |
+| `scripts/car.sh stop` | 停车上所有 ROS 节点，并清理 `/dev/shm/fastrtps_*` 残留 |
+| `scripts/car.sh topics` / `echo /odom` | 走 Humble 容器看车上话题/内容 |
+| `scripts/up.sh` | 桥接 + 整形器 + agent，每步都做健康检查 |
+| `scripts/down.sh` | 停本机三件套（`--car` 连车端一起停） |
+| `scripts/install_deps.sh` | 容器里装 numpy / pyzmq |
+| `scripts/run_bridge.sh` | 单独起 ROS⇄ZMQ 桥接（`ros/ros_bridge.py`） |
+| `scripts/run_shaper.sh` | 单独起限幅/雷达急停/看门狗（`ros/cmd_shaper.py`） |
+| `tools/status.py` | `curl -s localhost:8850/api/status \| python3 tools/status.py` |
+
+日志都在 `~/.cache/caragent/`（`bridge.log` / `shaper.log` / `agent.log`）。
+
+### 目录
+
+```
+caragent/
+├── caragent/             Python 包（agent 本体）
+│   ├── agent/            LangGraph 状态机 + 系统提示词
+│   ├── tools/            8 个车控工具（含闭环伺服、安全闸门）
+│   ├── robot/            连接层：fake 仿真 / zmq 真车 + 雷达渲染
+│   ├── llm/              provider 抽象（deepseek / openai_compatible / fake）
+│   └── web/              FastAPI + 前端（static/）
+├── ros/
+│   ├── ros_bridge.py     ROS2 ⇄ ZMQ（容器内跑，rclpy）
+│   └── cmd_shaper.py     限幅 + 加速度 + 雷达急停 + 看门狗
+├── scripts/              car.sh / up.sh / down.sh / run_*.sh / _ros.sh
+├── tools/                运维小工具（status.py、robot_cleanup.sh）
+├── config/caragent.yaml  唯一配置源（话题、端口、限幅、阈值、提示词参数）
+└── tests/                60 个测试，不联网不花钱不需要车
+```
+
+> `ros/` 和 `scripts/` 里的连接/桥接逻辑是从 `~/桌面/ROS/connect_wheeltec.sh` 和
+> `ml/smolvla/scripts/` 收编过来的，只保留 agent 真正用到的部分；踩过的坑都写在注释里。
 
 | 环境变量 | 作用 |
 |---|---|
@@ -53,17 +93,20 @@ $PY -m caragent.cli --chat "往前走半米，然后告诉我你看到了什么"
 | `CARAGENT_MODEL` | 覆盖模型名 |
 | `CARAGENT_ROBOT_LINK` | `fake` / `zmq` |
 | `CARAGENT_WEB_PORT` | 换端口 |
+| `PY` / `ROS_IMAGE` / `CONTAINER` | 换 Python、换镜像、复用已有容器 |
 
 ---
 
 ## 架构：四层，依赖单向向下
 
 ```
+scripts/ car.sh up.sh down.sh  运维入口（车端 / 容器 / 进程）
+ros/       ros_bridge cmd_shaper   ROS⇄ZMQ 桥接 + 安全层（容器内跑）
 caragent/web/        FastAPI + 原生 JS —— 只消费事件队列，零 agent 逻辑
 caragent/session.py  一个会话：机器人连接 + LLM + 工具 + 对话历史 + 事件广播
 caragent/agent/      LangGraph 状态机（agent ⇄ tools）、系统提示词
 caragent/tools/      8 个工具 + 动态 JSON Schema
-caragent/robot/      连接层：fake（本地仿真走廊）/ zmq（接 smolvla 的 ros_bridge）
+caragent/robot/      连接层：fake（本地仿真走廊）/ zmq（接本地 ros/ros_bridge.py）
 caragent/llm/        provider 抽象 + 注册表
 ```
 
@@ -118,7 +161,7 @@ caragent/llm/        provider 抽象 + 注册表
 | 代码 | `clamp()` 二次夹紧；闭环动作有超时 + 卡死检测（位移 2.5s 不变即中止） |
 | 执行 | 每个动作 `finally` 里 `estop()`；工具循环检查取消标志；急停后除 `car_stop` 外一律不执行 |
 
-另外 `cmd_shaper`（smolvla 项目里）还有一层：限幅、限加速度、雷达急停、看门狗。
+另外 `ros/cmd_shaper.py` 还有一层：限幅、限加速度、雷达急停、看门狗。
 
 ---
 
@@ -252,18 +295,22 @@ $PY -m pytest tests/ -q          # 56 个用例，不联网、不花钱、不需
 
 ## 接实车
 
-需要 smolvla 项目里的桥接与安全层（详见那里的 `docs/04_部署.md`）：
-
 ```bash
-# 终端 1（容器）：ROS <-> ZMQ
-cd /home/ydwu/桌面/ml/smolvla && ./scripts/run_bridge.sh
-# 终端 2（容器）：限幅 + 雷达急停 + 看门狗
-./scripts/run_shaper.sh
-# 终端 3：agent
-$PY -m caragent.cli --zmq
+./scripts/car.sh check     # 先确认：ping 通 / SSH 通 / 车上话题 >= 8 个
+./scripts/car.sh start     # 底盘 + 雷达 + 相机
+./scripts/up.sh            # 桥接 + 整形器 + agent（会自动等每一环就绪）
 ```
 
-`ros_bridge.py` 已扩展出 `pose` 与三向净空，闭环工具靠它做反馈。
+链路：`底盘 ⇄ /cmd_vel ⇄ 整形器 ⇄ /cmd_vel_raw ⇄ 桥接 ⇄ ZMQ ⇄ agent`
+
+几个非踩不可的坑（都已在脚本里处理）：
+
+1. **必须用 Humble 容器**：本机是 Jazzy（域 0），车是 Humble（域 42），同域会让车上的
+   `wheeltec_robot` / 雷达驱动崩掉。
+2. **必须用 CycloneDDS**：FastDDS 下压缩图像只有 0.48 Hz，raw 图像完全收不到。
+3. **相机只发 `/image_raw/compressed`**：republish 节点接的是 `/camera/color/image_raw`（发布者 0）。
+   `usb_cam` 偶发"进程活着但不进 ROS 图"，`car.sh stop && car.sh camera` 重来一次即可。
+4. **倒车要单独限速**：整形器早期版本 `v = max(v, 0)` 会把倒车指令吃光。
 
 ---
 

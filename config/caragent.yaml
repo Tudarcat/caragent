@@ -16,6 +16,27 @@ llm:
   # 一轮对话里最多几次"模型 -> 工具 -> 模型"往返，防止死循环
   max_rounds: 12
 
+# ── ROS 侧参数：桥接（ros/ros_bridge.py）和整形器（ros/cmd_shaper.py）都读这里 ──
+ros:
+  domain_id: 42           # 小车是 Humble/域 42；本机 Jazzy 在域 0，绝不能混
+  image: /image_raw/compressed
+  image_is_compressed: true
+  lidar: /scan
+  odom: /odom
+  cmd_raw: /cmd_vel_raw   # 桥接输出（= agent 的"意图"）
+  cmd_out: /cmd_vel       # 整形器输出（= 真正给底盘的）
+  bridge:
+    rate_hz: 10.0
+  shaper:
+    max_linear: 0.5
+    max_angular: 1.2
+    max_reverse: 0.25
+    safety_stop_m: 0.25
+    watchdog_s: 0.5
+    rate_hz: 20.0
+    acc_linear: 0.8
+    acc_angular: 2.0
+
 robot:
   # fake: 本地仿真的走廊（没车也能开发/演示）；zmq: 连 smolvla 项目的 ros_bridge
   link: fake
@@ -90,6 +111,6 @@ vision:
 
 web:
   host: 127.0.0.1
-  port: 8848
+  port: 8850
   # 顶栏实时画面刷新频率
   live_view_hz: 2.0

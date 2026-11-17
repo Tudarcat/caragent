@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""把 /api/status 的 JSON 读成一行人话。脚本里用：curl -s .../api/status | python3 tools/status.py
+
+不用内联 -c 拼字符串，避免引号转义把错误吞掉（踩过一次：agent 明明起来了却报"没响应"）。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+
+def main() -> int:
+    try:
+        d = json.load(sys.stdin)
+    except Exception as exc:  # noqa: BLE001
+        print(f"读不到状态：{exc}")
+        return 1
+
+    s = d.get("snapshot") or {}
+    c = s.get("clearance_m") or {}
+    p = s.get("pose_m") or {}
+    v = s.get("velocity") or {}
+
+    def num(x, nd=2):
+        return "—" if x is None else f"{x:.{nd}f}"
+
+    print(f"agent    : 就绪={d.get('ready')}  链路={d.get('link')}  模型={d.get('model')}  "
+          f"stale={s.get('stale')}  busy={d.get('busy')}")
+    print(f"净空     : 前 {num(c.get('front'))} / 左 {num(c.get('left'))} / 右 {num(c.get('right'))} m")
+    print(f"位姿     : ({num(p.get('x'))}, {num(p.get('y'))})  yaw {num(p.get('yaw_deg'), 1)}°  "
+          f"v {num(v.get('linear_mps'))} m/s  ω {num(v.get('angular_rps'))} rad/s")
+    if d.get("startup_error"):
+        print(f"启动错误 : {d['startup_error']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
