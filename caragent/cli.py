@@ -46,7 +46,7 @@ def _print_check(cfg) -> int:
     print(f"工具          : {', '.join(schemas)} + car_state  （共 8 个）")
 
     async def _probe_link():
-        link = create_link(cfg.robot)
+        link = create_link(cfg.robot, cfg.vision, cfg.tools)
         await link.start()
         try:
             snap = await link.snapshot()

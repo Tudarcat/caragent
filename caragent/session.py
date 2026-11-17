@@ -82,7 +82,7 @@ class Session:
         if self._started:
             return
         handle = create_llm(self.cfg.llm)  # 可能抛 LLMConfigError
-        self.robot = create_link(self.cfg.robot)
+        self.robot = create_link(self.cfg.robot, self.cfg.vision, self.cfg.tools)
         await self.robot.start()
         self.ctx = ToolContext(
             robot=self.robot,

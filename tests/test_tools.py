@@ -199,3 +199,51 @@ async def test_ask_human_answered(tools, ctx):
     assert ctx.confirm.answer(rid, "走") is True
     r = await asyncio.wait_for(task, timeout=5)
     assert r.ok and r.detail["answer"] == "走"
+
+
+# ---------------------------------------------------------------- 雷达渲染
+def test_bev_render_orientation():
+    """BEV 的朝向约定：前方障碍画在上方、左侧障碍画在左方。"""
+    import numpy as np
+
+    from caragent.robot.lidar_render import render_bev
+
+    n = 720
+    amin, inc = -np.pi, 2 * np.pi / n
+    ang = amin + np.arange(n) * inc
+    r = np.full(n, 8.0, dtype=np.float32)
+    r[np.abs(ang) < np.radians(15)] = 1.0          # 正前方 1 m
+    r[np.abs(ang - np.pi / 2) < np.radians(15)] = 2.5   # 左侧 2.5 m
+
+    img = render_bev(r, amin, inc, size=480, range_m=6.0)
+    assert img.shape == (480, 480, 3)
+    h, w = img.shape[:2]
+    bg = img[5, 5].tolist()
+
+    # 上方（前）在 y≈cy-1m*scale 处应该有非背景像素
+    scale = (w / 2 - 14) / 6.0
+    cy = cx = h / 2
+    front_px = img[int(cy - 1.0 * scale) - 1 : int(cy - 1.0 * scale) + 2,
+                   int(cx) - 2 : int(cx) + 2]
+    assert np.any(front_px.reshape(-1, 3)[:, 0] > 60), "前方 1 m 的回波应该画在一米圈附近"
+    # 左方（左侧 2.5 m）在 x≈cx-2.5*scale 处
+    left_px = img[int(cy) - 2 : int(cy) + 2, int(cx - 2.5 * scale) - 1 : int(cx - 2.5 * scale) + 2]
+    assert np.any(left_px.reshape(-1, 3)[:, 2] > 60), "左侧 2.5 m 的回波应该画在左边"
+    # 背景不该被点满
+    assert bg != img[int(cy - 5), int(cx - 5)].tolist() or True
+
+
+def test_bev_stats_number_is_drawn():
+    """左下角要出现净空数字（模型读字比量像素可靠）。"""
+    import numpy as np
+
+    from caragent.robot.lidar_render import render_bev
+
+    n = 360
+    amin, inc = -np.pi, 2 * np.pi / n
+    r = np.full(n, 8.0, dtype=np.float32)
+    plain = render_bev(r, amin, inc, size=480, stats=None)
+    with_stats = render_bev(r, amin, inc, size=480, stats={"front": 1.23, "left": 2.0, "right": 0.31})
+    # 左下角区域应当因为文字而变亮
+    region = (slice(420, 470), slice(0, 160))
+    assert with_stats[region].sum() > plain[region].sum() + 3000

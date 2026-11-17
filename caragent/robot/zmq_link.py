@@ -23,8 +23,8 @@ import time
 
 import numpy as np
 
-from .base import RobotLink, RobotSnapshot, clamp, jpeg_from_bgr, now
-from .lidar_render import render_polar
+from .base import _jpeg_rgb, RobotLink, RobotSnapshot, clamp, jpeg_from_bgr, now
+from .lidar_render import render_bev, render_polar
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +40,11 @@ class ZMQLink(RobotLink):
         self._obs_sock = None
         self._act_sock = None
         self._task: asyncio.Task | None = None
+        # 雷达图风格与量程（bev 需要知道安全圈半径，才能把 0.35/0.8 m 画出来）
+        self.lidar_style = "bev"
+        self.lidar_range_m = 6.0
+        self.stop_m = 0.35
+        self.slow_m = 0.8
         self._latest: dict | None = None
         self._latest_at = 0.0
         self._seq = 0
@@ -131,14 +136,36 @@ class ZMQLink(RobotLink):
         lidar_jpeg = None
         ranges = scan.get("ranges")
         if ranges is not None and len(ranges) > 0:
-            lidar_jpeg = jpeg_from_bgr(
-                render_polar(
-                    np.asarray(ranges, dtype=np.float32),
-                    float(scan.get("angle_min", -math.pi)),
-                    float(scan.get("angle_increment", 2 * math.pi / max(len(ranges), 1))),
-                ),
-                quality=80,
-            )
+            r_arr = np.asarray(ranges, dtype=np.float32)
+            a_min = float(scan.get("angle_min", -math.pi))
+            a_inc = float(scan.get("angle_increment", 2 * math.pi / max(len(ranges), 1)))
+            if self.lidar_style == "bev":
+                # render_bev 返回 RGB，直接交给 PIL（jpeg_from_bgr 会再翻一次通道）
+                # 顺手把三向净空写进图里（模型读数字比量像素可靠）
+                def _cone(center_deg: float, half_deg: float = 30.0):
+                    a0 = math.radians(center_deg - half_deg)
+                    a1 = math.radians(center_deg + half_deg)
+                    angs = a_min + np.arange(len(r_arr)) * a_inc
+                    lo, hi = min(a0, a1), max(a0, a1)
+                    m = (angs >= lo) & (angs <= hi) & np.isfinite(r_arr) & (r_arr > 0.05)
+                    return float(r_arr[m].min()) if m.any() else None
+
+                img = render_bev(
+                    r_arr, a_min, a_inc,
+                    range_m=self.lidar_range_m,
+                    stop_m=self.stop_m,
+                    slow_m=self.slow_m,
+                    stats={
+                        "front": _cone(0.0),
+                        "left": _cone(90.0),
+                        "right": _cone(-90.0),
+                    },
+                )
+                lidar_jpeg = _jpeg_rgb(img, quality=80)
+            else:
+                lidar_jpeg = jpeg_from_bgr(
+                    render_polar(r_arr, a_min, a_inc), quality=80
+                )
 
         snap = RobotSnapshot(
             t=now(),

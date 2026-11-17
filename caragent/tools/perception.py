@@ -32,10 +32,11 @@ class PerceptionTools:
         front = snap.front_m
         if math.isfinite(front):
             front_txt = f"{front:.2f} m"
-            if front < 0.35:
-                d["warning"] = "正前方 <0.35m，不要前进，考虑转向或倒车"
-            elif front < 0.8:
-                d["warning"] = "正前方 <0.8m，若前进请用 ≤0.10 m/s"
+            dcfg = self.ctx.tools_cfg.drive
+            if front < dcfg.stop_front_m:
+                d["warning"] = f"正前方 <{dcfg.stop_front_m:g}m，不要前进，考虑转向或倒车"
+            elif front < dcfg.slow_front_m:
+                d["warning"] = f"正前方 <{dcfg.slow_front_m:g}m，若前进请用 ≤{dcfg.slow_speed_mps:g} m/s"
         else:
             front_txt = "未知"
         summary = (

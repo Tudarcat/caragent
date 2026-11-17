@@ -131,6 +131,9 @@ class VisionConfig(BaseModel):
 
     attach_on_user_turn: bool = True
     include_lidar: bool = False
+    # 雷达图风格：bev=俯视散点（推荐）/ strip=旧的极坐标条带
+    lidar_style: str = "bev"
+    lidar_range_m: float = 6.0
     jpeg_quality: int = 80
     max_side: int = 1024
 

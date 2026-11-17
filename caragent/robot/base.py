@@ -118,6 +118,17 @@ def project_travel(p0: tuple[float, float], yaw0: float, p1: tuple[float, float]
     return dx * math.cos(yaw0) + dy * math.sin(yaw0)
 
 
+def _jpeg_rgb(img: np.ndarray, quality: int = 80) -> bytes:
+    """RGB ndarray -> JPEG bytes（已经是 RGB，不再翻通道）。"""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.fromarray(img.astype(np.uint8)).save(buf, format="JPEG", quality=int(quality))
+    return buf.getvalue()
+
+
 def jpeg_from_bgr(img: np.ndarray, quality: int = 80) -> bytes:
     """BGR ndarray -> JPEG bytes。用 PIL，避免依赖 opencv。"""
     import io

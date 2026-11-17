@@ -30,10 +30,20 @@ __all__ = [
 ]
 
 
-def create_link(robot_cfg) -> RobotLink:
-    """robot.link = fake | zmq"""
+def create_link(robot_cfg, vision_cfg=None, tools_cfg=None) -> RobotLink:
+    """robot.link = fake | zmq
+
+    vision_cfg 决定雷达图怎么画（bev / strip、量程、安全圈半径）。
+    """
     if robot_cfg.link == "fake":
         return FakeLink(robot_cfg)
     if robot_cfg.link == "zmq":
-        return ZMQLink(robot_cfg)
+        link = ZMQLink(robot_cfg)
+        if vision_cfg is not None:
+            link.lidar_style = getattr(vision_cfg, "lidar_style", "bev")
+            link.lidar_range_m = float(getattr(vision_cfg, "lidar_range_m", 6.0))
+        if tools_cfg is not None:
+            link.stop_m = float(tools_cfg.drive.stop_front_m)
+            link.slow_m = float(tools_cfg.drive.slow_front_m)
+        return link
     raise ValueError(f"未知的 robot.link: {robot_cfg.link!r}（可选 fake / zmq）")

@@ -82,6 +82,9 @@ vision:
   attach_on_user_turn: true
   # 是否同时附上雷达极坐标图（第二张图，能看出左右空间）
   include_lidar: false
+  # 雷达图风格：bev=俯视散点（车在中心、上=前，带 30° 刻度与安全圈）/ strip=旧的极坐标条带
+  lidar_style: bev
+  lidar_range_m: 6.0
   jpeg_quality: 80
   max_side: 1024
 
