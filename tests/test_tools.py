@@ -53,8 +53,9 @@ async def test_motion_clamp_is_second_line_of_defense(ctx):
 
     ctx.tools_cfg.confirm.enabled = False  # 本用例只测 clamp，不测确认
     r = await MotionTools(ctx).car_move(linear_mps=9.9, angular_rps=0.0, duration_s=0.1, reason="测试截断")
-    assert r.detail["applied"]["linear_mps"] == pytest.approx(0.30)
-    assert r.detail["clipped"]["linear"] > 9.0
+    # car_move 的纯直行现在内部走闭环，速度按上限截断后交给 car_drive
+    assert r.detail["linear_mps"] == pytest.approx(ctx.robot_cfg.linear_max)
+    assert r.detail["target_m"] == pytest.approx(ctx.robot_cfg.linear_max * 0.1, abs=1e-6)
 
 
 async def test_car_drive_reaches_distance(tools, link):

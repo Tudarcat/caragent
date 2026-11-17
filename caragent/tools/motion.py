@@ -108,6 +108,17 @@ class MotionTools:
         if deny:
             return ToolResult(False, f"未执行：{deny}", {"denied": True}, reason=deny)
 
+        # 真车实测：底盘起转有 0.7~3.7s 死区，纯开环定时在 3s 内基本走不动。
+        # 所以纯直行/纯转向的 car_move 内部直接走闭环，模型怎么叫都靠谱。
+        if abs(w) < 1e-6 and abs(v) > 1e-6:
+            r = await self._drive(v * d, abs(v), reason)
+            r.detail["via"] = "car_move→car_drive(闭环)"
+            return r
+        if abs(v) < 1e-6 and abs(w) > 1e-6:
+            r = await self._turn(math.degrees(w * d), abs(w), reason)
+            r.detail["via"] = "car_move→car_turn(闭环)"
+            return r
+
         elapsed, stopped = await _hold(ctx, v, w, d)
         clamped = any(abs(x) > 1e-9 for x in (dv, dw, dd))
         return ToolResult(
@@ -124,7 +135,7 @@ class MotionTools:
             },
         )
 
-    async def car_drive(self, distance_m: float, linear_mps: float = 0.12, reason: str = "移动指定距离") -> ToolResult:
+    async def car_drive(self, distance_m: float, linear_mps: float = 0.25, reason: str = "移动指定距离") -> ToolResult:
         """闭环：沿当前朝向走指定距离（odom 反馈）。正=前进，负=倒车。"""
         from ..robot.base import clamp
 
@@ -137,17 +148,25 @@ class MotionTools:
         deny = await _gate(ctx, "car_drive", {"distance_m": dist, "linear_mps": speed})
         if deny:
             return ToolResult(False, f"未执行：{deny}", {"denied": True}, reason=deny)
+        return await self._drive(dist, speed, reason, dclip, sclip)
+
+    async def _drive(self, dist: float, speed: float, reason: str,
+                     dclip: float = 0.0, sclip: float = 0.0) -> ToolResult:
+        """已过闸门后的执行体。car_move 委托时直接调它，避免二次确认。"""
+        ctx = self.ctx
+        sign = 1.0 if dist >= 0 else -1.0
+        dt = 1.0 / max(1.0, ctx.tools_cfg.loop_hz)
 
         s0 = await ctx.robot.snapshot()
         h0 = s0.yaw
         front = s0.front_m
-        # 前进时再确认一次前方净空（工具层第二道闸）
-        if sign > 0 and front < self.dcfg.stop_front_m + abs(dist):
+        # 只拦"现在就顶在障碍前"的情况；能走多远由行驶中的守卫决定
+        if sign > 0 and front < self.dcfg.stop_front_m:
             return ToolResult(
                 False,
-                f"未执行：前方净空 {front:.2f} m，不够走 {abs(dist):.2f} m",
+                f"未执行：前方净空 {front:.2f} m 已低于安全线 {self.dcfg.stop_front_m:.2f} m",
                 {"ok": False, "front_m": front},
-                reason=f"前方净空不足（{front:.2f} m）",
+                reason=f"正前方太近（{front:.2f} m）",
             )
 
         def measure(s):
@@ -158,6 +177,11 @@ class MotionTools:
         if sign > 0 and front < self.dcfg.slow_front_m:
             speed = min(speed, self.dcfg.slow_speed_mps)
 
+        def guard(s):
+            if sign > 0 and s.front_m < self.dcfg.stop_front_m:
+                return f"前方净空 {s.front_m:.2f} m 触到安全线 {self.dcfg.stop_front_m:.2f} m，已停"
+            return None
+
         r = await self._servo(
             ctx,
             measure=measure,
@@ -167,6 +191,7 @@ class MotionTools:
             rate_max=speed,
             tol=self.dcfg.tolerance_m,
             dt=dt,
+            guard=guard,
         )
         got = r["total"]
         arrived = abs(got - abs(dist)) <= self.dcfg.tolerance_m
@@ -194,7 +219,7 @@ class MotionTools:
             },
         )
 
-    async def _servo(self, ctx, measure, delta, command, target, rate_max, tol, dt) -> dict:
+    async def _servo(self, ctx, measure, delta, command, target, rate_max, tol, dt, guard=None) -> dict:
         """通用闭环伺服：等起转 -> 提前刹车 -> 等停稳 -> 量误差 -> 补偿。
 
         真车实测特性：下发到起转有 0.7~2.6s 死区，停指令后滑行约 1.5s。
@@ -228,6 +253,11 @@ class MotionTools:
                     break
                 s = await ctx.robot.snapshot()
                 total += delta(prev, measure(s))
+                # 行驶中持续检查安全线（比"出发前要求整段空间"宽松得多，
+                # 但碰到线一定停：能走多远走多远）
+                if guard is not None and (why := guard(s)):
+                    interrupt = why
+                    break
                 prev = measure(s)
                 el = time.monotonic() - t_cmd
                 # 用线速度/角速度的合成判断"动没动"，对旋转和直行都成立
@@ -271,7 +301,7 @@ class MotionTools:
             "interrupt": interrupt,
         }
 
-    async def car_turn(self, angle_deg: float, angular_rps: float = 0.45, reason: str = "转向") -> ToolResult:
+    async def car_turn(self, angle_deg: float, angular_rps: float = 0.70, reason: str = "转向") -> ToolResult:
         """闭环：原地旋转指定角度。正=左转（逆时针），负=右转。"""
         from ..robot.base import clamp, yaw_delta
 
@@ -285,6 +315,17 @@ class MotionTools:
         deny = await _gate(ctx, "car_turn", {"angle_deg": ang, "angular_rps": rate})
         if deny:
             return ToolResult(False, f"未执行：{deny}", {"denied": True}, reason=deny)
+        return await self._turn(ang, rate, reason, aclip)
+
+    async def _turn(self, ang: float, rate: float, reason: str, aclip: float = 0.0) -> ToolResult:
+        """已过闸门后的执行体（car_move 委托用）。"""
+        from ..robot.base import yaw_delta
+
+        ctx = self.ctx
+        tc = self.tcfg
+        sign = 1.0 if ang >= 0 else -1.0
+        tol_rad = math.radians(tc.tolerance_deg)
+        dt = 1.0 / max(1.0, ctx.tools_cfg.loop_hz)
 
         s0 = await ctx.robot.snapshot()
         r = await self._servo(

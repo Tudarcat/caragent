@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import asyncio
 import sys
 
@@ -152,6 +153,21 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  模型: {cfg.llm.provider}/{cfg.llm.model}   链路: {cfg.robot.link}")
     print("  提示: 空格键急停；--check 可先自检")
     print("=" * 62)
+    # SSE 是长连接，uvicorn 的优雅退出会一直等它断——导致 SIGTERM 杀不掉、只能 -9。
+    # 这里给一个硬退出兜底：收到信号后最多等 2 秒。
+    import signal
+    import threading
+
+    def _force_exit(signum, _frame):
+        print(f"\n收到信号 {signum}，2 秒内退出…（SSE 长连接不会阻塞）", flush=True)
+        threading.Timer(2.0, lambda: os._exit(0)).start()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _force_exit)
+        except Exception:  # noqa: BLE001
+            pass
+
     uvicorn.run(app, host=cfg.web.host, port=cfg.web.port, log_level="info")
     return 0
 
