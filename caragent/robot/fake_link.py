@@ -28,6 +28,11 @@ class FakeLink(RobotLink):
         self.length = float(c.corridor_length_m)
         self.half_w = float(c.corridor_width_m) / 2.0
         self.latency = float(c.latency_ms) / 1000.0
+        # 真车实测特性：指令下发到起转有死区、停指令后还滑行。
+        # 默认 0（老测试快），需要复现真车难度的测试自己打开。
+        self.dead_s = float(getattr(c, "dead_s", 0.0))
+        self.tau_s = float(getattr(c, "tau_s", 0.25))
+        self._pending: list[tuple[float, float, float]] = []   # (生效时刻, v, w)
         self.iw, self.ih = int(c.image_width), int(c.image_height)
 
         # 状态
@@ -62,9 +67,13 @@ class FakeLink(RobotLink):
 
     def _step(self, dt: float) -> None:
         self._t += dt
-        # 一阶跟随，模拟底盘响应（不是瞬时到位）
-        self.v += (self._cmd_v - self.v) * min(1.0, dt / 0.25)
-        self.w += (self._cmd_w - self.w) * min(1.0, dt / 0.35)
+        # 死区：到下发的命令要等 dead_s 才生效
+        while self._pending and self._pending[0][0] <= self._t:
+            _, cv, cw = self._pending.pop(0)
+            self._cmd_v, self._cmd_w = cv, cw
+        # 一阶跟随，模拟底盘响应（tau_s 越大越"肉"、滑行越久）
+        self.v += (self._cmd_v - self.v) * min(1.0, dt / max(self.tau_s, 1e-3))
+        self.w += (self._cmd_w - self.w) * min(1.0, dt / max(self.tau_s * 1.4, 1e-3))
 
         nx = self.x + self.v * math.cos(self.yaw) * dt
         ny = self.y + self.v * math.sin(self.yaw) * dt
@@ -181,6 +190,7 @@ class FakeLink(RobotLink):
                 front_m=self._cast(self.yaw),
                 left_m=self._cast(self.yaw + math.pi / 2),
                 right_m=self._cast(self.yaw - math.pi / 2),
+                rear_m=self._cast(self.yaw + math.pi),
                 image_jpeg=jpeg_from_bgr(img, quality=80),
                 lidar_jpeg=jpeg_from_bgr(
                     render_polar(ranges, ang_min, inc), quality=80
@@ -197,4 +207,7 @@ class FakeLink(RobotLink):
         if self.latency > 0:
             await asyncio.sleep(self.latency)
         async with self._lock:
-            self._cmd_v, self._cmd_w = v, w
+            if self.dead_s > 0:
+                self._pending.append((self._t + self.dead_s, v, w))
+            else:
+                self._cmd_v, self._cmd_w = v, w

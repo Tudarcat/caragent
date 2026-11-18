@@ -28,10 +28,10 @@ ros:
   bridge:
     rate_hz: 10.0
   shaper:
-    max_linear: 0.5
+    max_linear: 0.6
     max_angular: 1.2
     max_reverse: 0.25
-    safety_stop_m: 0.25
+    safety_stop_m: 0.18
     watchdog_s: 0.5
     rate_hz: 20.0
     acc_linear: 0.8
@@ -41,8 +41,8 @@ robot:
   # fake: 本地仿真的走廊（没车也能开发/演示）；zmq: 连本项目 ros/ros_bridge.py 起的桥接
   link: fake
   # 硬上限：工具层面会 clamp，越小越安全
-  linear_max: 0.40
-  angular_max: 1.10
+  linear_max: 0.50
+  angular_max: 1.40
   # 停止指令连发次数（防止丢包）
   stop_repeat: 3
 
@@ -63,11 +63,11 @@ robot:
 tools:
   # —— 需要人工确认的阈值（"危险动作确认"）——
   confirm:
-    linear_above: 0.30      # m/s
-    angular_above: 0.90     # rad/s
-    duration_above: 6.0     # s
-    distance_above: 1.5     # m
-    angle_above: 120.0      # deg
+    linear_above: 0.45      # m/s
+    angular_above: 1.20     # rad/s
+    duration_above: 10.0    # s
+    distance_above: 3.0     # m
+    angle_above: 170.0      # deg
     # 没有任何一条超过阈值时，动作直接执行
     enabled: true
     # 确认等待上限，超时按"拒绝"处理
@@ -88,9 +88,10 @@ tools:
     settle_timeout_s: 4.0
     servo_cycles: 3
     # 净空安全线：低于 stop 禁止前进；低于 slow 只允许慢速
-    stop_front_m: 0.35
-    slow_front_m: 0.80
-    slow_speed_mps: 0.22
+    stop_front_m: 0.20
+    stop_rear_m: 0.20
+    slow_front_m: 0.60
+    slow_speed_mps: 0.30
     stall_timeout_s: 2.5
     stall_eps_m: 0.01
   turn:

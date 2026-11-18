@@ -57,6 +57,9 @@ class FakeLinkConfig(BaseModel):
     corridor_width_m: float = 1.8
     corridor_length_m: float = 12.0
     latency_ms: float = 60.0
+    # 复现真车难度用：指令生效前的死区、一阶响应时间常数（都按秒）
+    dead_s: float = 0.0
+    tau_s: float = 0.25
     image_width: int = 640
     image_height: int = 480
 
@@ -103,9 +106,12 @@ class DriveConfig(BaseModel):
     servo_cycles: int = 3
     tolerance_m: float = 0.06
     # 与系统提示词里的口径一致：<stop 禁止前进，<slow 只能慢速
-    stop_front_m: float = 0.35
-    slow_front_m: float = 0.80
-    slow_speed_mps: float = 0.10
+    # 小车车体很小（约 0.35×0.30 m），之前 0.35 m 的禁行线过于保守：
+    # 在狭窄处明明能过却被判"不许动"。现在前后各 0.20 m 才算"贴死"。
+    stop_front_m: float = 0.20
+    stop_rear_m: float = 0.20
+    slow_front_m: float = 0.60
+    slow_speed_mps: float = 0.30
     stall_timeout_s: float = 2.5
     stall_eps_m: float = 0.01
 

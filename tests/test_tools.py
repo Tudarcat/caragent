@@ -247,3 +247,93 @@ def test_bev_stats_number_is_drawn():
     # 左下角区域应当因为文字而变亮
     region = (slice(420, 470), slice(0, 160))
     assert with_stats[region].sum() > plain[region].sum() + 3000
+
+
+# ---------------------------------------------------------------- 倒车保护 / 闭环健壮性
+async def test_reverse_refused_when_rear_too_close(ctx):
+    """后方净空低于安全线时必须拒绝倒车（以前倒车完全没有保护）。"""
+    from caragent.tools.motion import MotionTools
+
+    ctx.tools_cfg.confirm.enabled = False
+    link = ctx.robot
+    mt = MotionTools(ctx)
+    # 把车挪到走廊尽头，让后方很近
+    link.x = 0.05          # fake 走廊 x∈[0, length]
+    r = await mt.car_drive(distance_m=-0.30, linear_mps=0.15, reason="往墙倒")
+    assert r.ok is False
+    assert "后方" in r.summary
+    assert r.detail.get("rear_m") is not None
+
+
+async def test_servo_converges_on_laggy_base(tmp_path):
+    """真车有 1~2s 死区 + 1s 级滑行：闭环仍要收敛，不能判"失败"。
+
+    这是用户报的"闭环控制失败"的仿真复现：把 fake 底盘调成真车那样肉。
+    """
+    from caragent.config import load_config
+    from caragent.robot.fake_link import FakeLink
+    from caragent.tools.context import ConfirmBroker, ToolContext
+    from caragent.tools.motion import MotionTools
+
+    cfg = load_config()
+    cfg.robot.link = "fake"
+    cfg.robot.fake.dead_s = 1.2
+    cfg.robot.fake.tau_s = 0.8
+    cfg.tools.confirm.enabled = False
+    cfg.tools.drive.start_timeout_s = 6.0
+    cfg.tools.drive.settle_timeout_s = 4.0
+
+    link = FakeLink(cfg.robot)
+    await link.start()
+
+    async def emit(ev):
+        return None
+
+    tctx = ToolContext(
+        robot=link, robot_cfg=cfg.robot, tools_cfg=cfg.tools, vision_cfg=cfg.vision,
+        emit=emit, confirm=ConfirmBroker(emit, cfg.tools.confirm),
+    )
+    mt = MotionTools(tctx)
+    r = await mt.car_drive(distance_m=0.40, linear_mps=0.30, reason="滞后底盘闭环")
+    await link.close()
+
+    assert r.detail["arrived"] is True, r.summary
+    assert abs(r.detail["error_m"]) <= cfg.tools.drive.tolerance_m + 0.02
+    assert r.detail["onset_s"] is not None and r.detail["onset_s"] >= 1.0
+    assert r.detail["trace"], "应该给出每轮诊断"
+
+
+async def test_servo_aborts_on_odom_jump(tmp_path):
+    """里程计突然跳 1 米（底盘重启/打滑）时必须中止，而不是照着假数据继续开。"""
+    from caragent.config import load_config
+    from caragent.robot.fake_link import FakeLink
+    from caragent.tools.context import ConfirmBroker, ToolContext
+    from caragent.tools.motion import MotionTools
+
+    cfg = load_config()
+    cfg.robot.link = "fake"
+    cfg.tools.confirm.enabled = False
+    cfg.tools.drive.tolerance_m = 0.06
+
+    link = FakeLink(cfg.robot)
+    await link.start()
+
+    async def emit(ev):
+        return None
+
+    tctx = ToolContext(
+        robot=link, robot_cfg=cfg.robot, tools_cfg=cfg.tools, vision_cfg=cfg.vision,
+        emit=emit, confirm=ConfirmBroker(emit, cfg.tools.confirm),
+    )
+    mt = MotionTools(tctx)
+
+    async def jumper():
+        await asyncio.sleep(0.15)
+        link.x += 1.0          # 假里程计跳变
+
+    task = asyncio.create_task(jumper())
+    r = await mt.car_drive(distance_m=1.0, linear_mps=0.25, reason="跳变测试")
+    await task
+    await link.close()
+    assert r.ok is False
+    assert "跳变" in (r.reason or "") + r.summary

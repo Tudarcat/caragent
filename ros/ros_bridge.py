@@ -143,7 +143,11 @@ class Bridge:
         self.w_cmd = float(msg.angular.z)
 
     def _clearance(self) -> dict:
-        """正前/左/右三个锥角内的最近距离（米）。给 agent 判断空间用。"""
+        """正前/左/右/正后四个锥角内的最近距离（米）。给 agent 判断空间用。
+
+        都是"该扇形内最近回波"，不是"路径是否可通"——所以偏保守。
+        rear 是后加的：倒车以前没有任何净空数据。
+        """
         sc = self.scan
         if not sc:
             return {}
@@ -154,7 +158,12 @@ class Bridge:
 
         ang = sc["angle_min"] + np.arange(len(r), dtype=np.float32) * sc["angle_increment"]
         out = {}
-        for name, center, half in (("front", 0.0, 30.0), ("left", math.pi / 2, 35.0), ("right", -math.pi / 2, 35.0)):
+        for name, center, half in (
+            ("front", 0.0, 30.0),
+            ("left", math.pi / 2, 35.0),
+            ("right", -math.pi / 2, 35.0),
+            ("rear", math.pi, 35.0),
+        ):
             diff = (ang - center + math.pi) % (2 * math.pi) - math.pi
             sel = np.abs(diff) <= math.radians(half)
             vals = r[sel]

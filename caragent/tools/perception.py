@@ -30,18 +30,24 @@ class PerceptionTools:
             )
         d = snap.describe()
         front = snap.front_m
+        rear = snap.rear_m
+        dcfg = self.ctx.tools_cfg.drive
         if math.isfinite(front):
             front_txt = f"{front:.2f} m"
-            dcfg = self.ctx.tools_cfg.drive
             if front < dcfg.stop_front_m:
                 d["warning"] = f"正前方 <{dcfg.stop_front_m:g}m，不要前进，考虑转向或倒车"
             elif front < dcfg.slow_front_m:
                 d["warning"] = f"正前方 <{dcfg.slow_front_m:g}m，若前进请用 ≤{dcfg.slow_speed_mps:g} m/s"
         else:
             front_txt = "未知"
+        if math.isfinite(rear) and rear < dcfg.stop_rear_m:
+            prev = d.get("warning")
+            d["warning"] = (prev + "；" if prev else "") + f"正后方 <{dcfg.stop_rear_m:g}m，不要倒车"
+        rear_txt = f"{rear:.2f} m" if math.isfinite(rear) else "未知"
         summary = (
             f"位置({snap.x:+.2f},{snap.y:+.2f})m 朝向{snap.yaw * DEG:+.0f}° "
-            f"线速度{snap.v:+.2f}m/s 角速度{snap.w:+.2f}rad/s 前方净空{front_txt}"
+            f"线速度{snap.v:+.2f}m/s 角速度{snap.w:+.2f}rad/s "
+            f"前方净空{front_txt} 后方净空{rear_txt}"
         )
         return ToolResult(True, summary, d, reason="ok")
 

@@ -29,10 +29,12 @@ class RobotSnapshot:
     x: float = 0.0
     y: float = 0.0
     yaw: float = 0.0
-    # 三个方向的净空（正前 / 左侧 / 右侧），没测到就是 inf
+    # 四个方向的净空（正前 / 左 / 右 / 正后），没测到就是 inf
+    # 正后这一路是后加的：以前倒车完全没有净空保护，等于盲开
     front_m: float = math.inf
     left_m: float = math.inf
     right_m: float = math.inf
+    rear_m: float = math.inf
     # 图像（JPEG 字节，直接能塞给 LLM）
     image_jpeg: bytes | None = None
     # 雷达极坐标图（可选，vision.include_lidar 打开时才有）
@@ -53,6 +55,7 @@ class RobotSnapshot:
                 "front": _round(self.front_m),
                 "left": _round(self.left_m),
                 "right": _round(self.right_m),
+                "rear": _round(self.rear_m),
             },
             "stale": self.stale,
         }

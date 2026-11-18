@@ -135,7 +135,7 @@ class MotionTools:
             },
         )
 
-    async def car_drive(self, distance_m: float, linear_mps: float = 0.25, reason: str = "移动指定距离") -> ToolResult:
+    async def car_drive(self, distance_m: float, linear_mps: float = 0.35, reason: str = "移动指定距离") -> ToolResult:
         """闭环：沿当前朝向走指定距离（odom 反馈）。正=前进，负=倒车。"""
         from ..robot.base import clamp
 
@@ -160,6 +160,7 @@ class MotionTools:
         s0 = await ctx.robot.snapshot()
         h0 = s0.yaw
         front = s0.front_m
+        rear = s0.rear_m
         # 只拦"现在就顶在障碍前"的情况；能走多远由行驶中的守卫决定
         if sign > 0 and front < self.dcfg.stop_front_m:
             return ToolResult(
@@ -167,6 +168,13 @@ class MotionTools:
                 f"未执行：前方净空 {front:.2f} m 已低于安全线 {self.dcfg.stop_front_m:.2f} m",
                 {"ok": False, "front_m": front},
                 reason=f"正前方太近（{front:.2f} m）",
+            )
+        if sign < 0 and rear < self.dcfg.stop_rear_m:
+            return ToolResult(
+                False,
+                f"未执行：后方净空 {rear:.2f} m 已低于安全线 {self.dcfg.stop_rear_m:.2f} m",
+                {"ok": False, "rear_m": rear},
+                reason=f"正后方太近（{rear:.2f} m）",
             )
 
         def measure(s):
@@ -180,18 +188,21 @@ class MotionTools:
         def guard(s):
             if sign > 0 and s.front_m < self.dcfg.stop_front_m:
                 return f"前方净空 {s.front_m:.2f} m 触到安全线 {self.dcfg.stop_front_m:.2f} m，已停"
+            if sign < 0 and s.rear_m < self.dcfg.stop_rear_m:
+                return f"后方净空 {s.rear_m:.2f} m 触到安全线 {self.dcfg.stop_rear_m:.2f} m，已停"
             return None
 
         r = await self._servo(
             ctx,
             measure=measure,
             delta=lambda a, b: b - a,
-            command=lambda v: ctx.robot.cmd(sign * v, 0.0),
+            command=lambda r: ctx.robot.cmd(sign * r, 0.0),
             target=abs(dist),
             rate_max=speed,
             tol=self.dcfg.tolerance_m,
             dt=dt,
             guard=guard,
+            speed_of=lambda s: sign * s.v,
         )
         got = r["total"]
         arrived = abs(got - abs(dist)) <= self.dcfg.tolerance_m
@@ -213,25 +224,45 @@ class MotionTools:
                 "cycles": r["cycles"],
                 "onset_s": r["onset_s"],
                 "duration_s": r["duration_s"],
+                "lag_s": r["lag_s"],
+                "trace": r["trace"],
                 "front_before_m": round(front, 2),
+                "rear_before_m": round(rear, 2),
                 "clipped_m": round(dclip, 3),
                 "clipped_speed": round(sclip, 3),
             },
         )
 
-    async def _servo(self, ctx, measure, delta, command, target, rate_max, tol, dt, guard=None) -> dict:
-        """通用闭环伺服：等起转 -> 提前刹车 -> 等停稳 -> 量误差 -> 补偿。
+    async def _servo(self, ctx, measure, delta, command, target, rate_max, tol, dt,
+                     guard=None, speed_of=None) -> dict:
+        """通用闭环伺服：预测停车点 + 自适应滞后估计 + 停稳后补偿。
 
-        真车实测特性：下发到起转有 0.7~2.6s 死区，停指令后滑行约 1.5s。
-        所以不能"发命令等固定时间"，必须按滑行量提前刹车，并在停稳后重新测量。
+        为什么不是"剩余量小于刹车距离就松手"：
+          底盘从**决定松手**到**真正停住**的位移 = 速度 × 有效滞后，
+          而有效滞后 = 指令死区(0.7~3.7s) + 响应时间常数(≈1s)，随速度变化。
+          用一个固定刹车距离在冷启动那一轮必然冲出目标（实测 0.4m 走成 0.72m）。
+
+        所以这里改成：
+          1. 用**预测停车点** `total + v·lag` 判断该不该继续给速度；
+          2. 给的速度本身也按 `(target - predicted)/lag` 连续变化——
+             逼近目标时自然减速，滑行量同比缩小；
+          3. 每轮结束后用实测"松手后走了多远 / 松手时的速度"更新 lag；
+          4. 停稳后再量一次真实位移，最多 3 轮补偿。
+        另外：数据过期(stale) 和里程计跳变 立即中止——这两条是"闭环失败"的主因。
         """
-        total = 0.0            # 累计变化量（含滑行）
+        speed_of = speed_of or (lambda s: 0.0)
+        total = 0.0
         _s0 = await ctx.robot.snapshot()
         prev = measure(_s0)
         cycles = 0
         t_begin = time.monotonic()
         interrupt: str | None = None
         onset: float | None = None
+        lag = max(0.2, self.coast_s)          # 有效滞后（秒），每轮自适应
+        trace: list[dict] = []
+        jump_lim = rate_max * dt * 8.0 + 0.05
+        # 单段超时按距离估，别用固定 20s（5 m 的慢速移动本来就要几十秒）
+        seg_timeout = self.start_timeout_s + abs(target) / max(rate_max, 0.05) * 1.5 + 2 * lag + 8.0
 
         while cycles < self.servo_cycles:
             remaining = target - total
@@ -239,57 +270,99 @@ class MotionTools:
                 break
             cycles += 1
             sign = 1.0 if remaining > 0 else -1.0
-            # 目标速率：按"滑行时间内正好走完剩余一半"来定，越小越稳
-            want = abs(remaining) / max(0.2, 2.0 * self.coast_s)
-            rate = min(rate_max, max(0.10, want))
-            # 预计刹车后还会滑行这么多；但最多只占剩余量的 45%，
-            # 否则小目标会被"一步都不发就判刹车"卡住
-            brake = min(rate * self.coast_s, 0.45 * abs(remaining))
-
             started = False
             t_cmd = time.monotonic()
+            before_cycle = total
+            total_at_cut, speed_at_cut = total, 0.0
+            rate_last = 0.0
+
             while True:
                 if (interrupt := _stop_flag(ctx)) is not None:
                     break
                 s = await ctx.robot.snapshot()
-                total += delta(prev, measure(s))
-                # 行驶中持续检查安全线（比"出发前要求整段空间"宽松得多，
-                # 但碰到线一定停：能走多远走多远）
+                if s.stale:
+                    interrupt = "链路数据过期（obs stale），已停并放弃本动作"
+                    break
+                step = delta(prev, measure(s))
+                if abs(step) > jump_lim:
+                    interrupt = (
+                        f"里程计跳变（单步 {step:+.3f}，上限 {jump_lim:.2f}）——"
+                        "底盘可能被重启/里程计被重置/轮子打滑，已停"
+                    )
+                    break
+                total += step
+                prev = measure(s)
                 if guard is not None and (why := guard(s)):
                     interrupt = why
                     break
-                prev = measure(s)
+
+                # speed_of 返回的是 measure 的导数（已换到测量坐标系），
+                # 不要再乘 sign —— 之前倒车时这里乘反了，预测停车点反而越来越小，
+                # 于是永远不刹车，0.2m 走成 0.3m。
+                v_axis = float(speed_of(s))
+                predicted = total + v_axis * lag
                 el = time.monotonic() - t_cmd
-                # 用线速度/角速度的合成判断"动没动"，对旋转和直行都成立
-                cur_rate = math.hypot(float(getattr(s, "v", 0.0)), float(getattr(s, "w", 0.0)))
-                if not started and cur_rate > 0.02:
+                if not started and abs(v_axis) > 0.02:
                     started = True
                     if onset is None:
                         onset = el
-                if target - total <= brake:
-                    # 剩余量 ≤ 预计滑行量，该松手了
+
+                # 预测停车点落在目标的容差内 → 收手（对称：冲过头也会继续反向修正）
+                eps = max(0.004, tol * 0.4)
+                err = target - predicted
+                if abs(err) <= eps:
+                    total_at_cut, speed_at_cut = total, v_axis
+                    break
+                if el > seg_timeout:
+                    interrupt = f"单段超时（>{seg_timeout:.0f}s，剩余 {target - total:.2f}）"
                     break
                 if not started and el > self.start_timeout_s:
-                    interrupt = f"起始死区超过 {self.start_timeout_s:.1f}s，底盘没响应"
+                    interrupt = (
+                        f"起始死区超过 {self.start_timeout_s:.0f}s 仍未起转"
+                        "（底盘没响应 / 整形器没转发 / 电机使能没开），已停"
+                    )
                     break
-                if el > 20.0:
-                    interrupt = "单段超时（>20s）"
-                    break
-                await command(sign * rate)
+
+                # 逼近目标时按 (误差/滞后) 连续降速；误差大时才给下限克服静摩擦
+                want = err / max(lag, 0.2)
+                rate = max(-rate_max, min(rate_max, want))
+                if abs(err) > max(0.02, tol) and abs(rate) < 0.06:
+                    rate = 0.06 if err > 0 else -0.06
+                rate_last = rate
+                await command(rate)
                 await asyncio.sleep(dt)
+
             if interrupt:
                 break
+
             await ctx.robot.estop()
-            # 等停稳，再量最终位置
             t_settle = time.monotonic()
             while time.monotonic() - t_settle < self.settle_timeout_s:
                 s = await ctx.robot.snapshot()
-                total += delta(prev, measure(s))
-                prev = measure(s)
+                if s.stale:
+                    break
+                step = delta(prev, measure(s))
+                if abs(step) <= jump_lim:
+                    total += step
+                    prev = measure(s)
                 moving = abs(getattr(s, "w", 0.0)) > 0.02 or abs(getattr(s, "v", 0.0)) > 0.01
                 if not moving and time.monotonic() - t_settle > 0.35:
                     break
                 await asyncio.sleep(dt)
+            settle_s = time.monotonic() - t_settle
+
+            coast = total - total_at_cut
+            if speed_at_cut > 0.03 and coast > 0:
+                lag = min(3.0, max(0.2, coast / speed_at_cut))
+            trace.append({
+                "cycle": cycles,
+                "rate": round(rate_last, 3),
+                "predicted_stop": round(total_at_cut + speed_at_cut * lag, 3),
+                "moved": round(total - before_cycle, 3),
+                "coast": round(coast, 3),
+                "lag_s": round(lag, 2),
+                "settle_s": round(settle_s, 2),
+            })
 
         await ctx.robot.estop()
         return {
@@ -298,10 +371,12 @@ class MotionTools:
             "cycles": cycles,
             "onset_s": round(onset, 2) if onset is not None else None,
             "duration_s": round(time.monotonic() - t_begin, 2),
+            "lag_s": round(lag, 2),
+            "trace": trace,
             "interrupt": interrupt,
         }
 
-    async def car_turn(self, angle_deg: float, angular_rps: float = 0.70, reason: str = "转向") -> ToolResult:
+    async def car_turn(self, angle_deg: float, angular_rps: float = 1.00, reason: str = "转向") -> ToolResult:
         """闭环：原地旋转指定角度。正=左转（逆时针），负=右转。"""
         from ..robot.base import clamp, yaw_delta
 
@@ -332,11 +407,12 @@ class MotionTools:
             ctx,
             measure=lambda s: sign * s.yaw,
             delta=lambda a, b: yaw_delta(a, b),
-            command=lambda w: ctx.robot.cmd(0.0, sign * w),
+            command=lambda r: ctx.robot.cmd(0.0, sign * r),
             target=math.radians(abs(ang)),
             rate_max=rate,
             tol=tol_rad,
             dt=dt,
+            speed_of=lambda s: sign * s.w,
         )
         got = math.degrees(r["total"])
         arrived = abs(got - abs(ang)) <= tc.tolerance_deg
@@ -356,6 +432,8 @@ class MotionTools:
                 "cycles": r["cycles"],
                 "onset_s": r["onset_s"],
                 "duration_s": r["duration_s"],
+                "lag_s": r["lag_s"],
+                "trace": r["trace"],
                 "pose_drift_m": round(speed, 3),
                 "clipped_deg": round(aclip, 2),
             },

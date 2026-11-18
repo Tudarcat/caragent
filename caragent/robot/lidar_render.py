@@ -182,6 +182,7 @@ def render_bev(
     # 把三向净空直接写成数字：模型读字比量像素可靠得多（实测它会左右判反）
     if stats:
         f_m, l_m, r_m = stats.get("front"), stats.get("left"), stats.get("right")
+        b_m = stats.get("rear")
 
         def col_of(x):
             if x is None:
@@ -199,6 +200,8 @@ def render_bev(
         label(f"F {fmt(f_m)} m", 7, base_y, f=font, col=col_of(f_m), anchor="ls")
         label(f"L {fmt(l_m)}", 7, base_y + 17, f=font, col=col_of(l_m), anchor="ls")
         label(f"R {fmt(r_m)}", 66, base_y + 17, f=font, col=col_of(r_m), anchor="ls")
+        if b_m is not None:
+            label(f"B {fmt(b_m)}", 126, base_y + 17, f=font, col=col_of(b_m), anchor="ls")
     else:
         label(f"stop {stop_m:g} / slow {slow_m:g}", 6, size - 8, f=small, anchor="ls")
 

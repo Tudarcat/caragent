@@ -40,6 +40,7 @@ class CmdShaper(Node):
         self.front_deg = args.front_cone
         self.rate = args.rate
         self.allow_reverse = args.allow_reverse
+        self.rear_deg = args.rear_cone
         self.max_reverse = abs(args.max_reverse)
 
         self.t_v = 0.0
@@ -48,6 +49,7 @@ class CmdShaper(Node):
         self.c_w = 0.0
         self.last_cmd_t = self.get_clock().now()
         self.front_clear = math.inf
+        self.rear_clear = math.inf
 
         self.pub = self.create_publisher(Twist, args.output, 10)
         self.create_subscription(Twist, args.input, self.on_cmd, 10)
@@ -56,7 +58,7 @@ class CmdShaper(Node):
         self.get_logger().info(
             f"shaper: {args.input} -> {args.output}  "
             f"v<=+{self.max_v}/-{self.max_reverse if self.allow_reverse else 0} w<={self.max_w}  "
-            f"安全停车距离={self.stop_m}m  "
+            f"安全停车距离={self.stop_m}m(前后)  "
             f"看门狗={self.watchdog}s"
         )
 
@@ -78,17 +80,22 @@ class CmdShaper(Node):
     def on_scan(self, msg: LaserScan) -> None:
         if not math.isfinite(self.stop_m) or self.stop_m <= 0:
             return
-        lim = math.radians(self.front_deg)
-        best = math.inf
+        flim = math.radians(self.front_deg)
+        rlim = math.radians(self.rear_deg)
+        best_f, best_r = math.inf, math.inf
         for i, r in enumerate(msg.ranges):
             if not math.isfinite(r) or r <= 0.01:
                 continue
             a = msg.angle_min + i * msg.angle_increment
             # 归一到 [-pi, pi]
             a = (a + math.pi) % (2 * math.pi) - math.pi
-            if abs(a) <= lim and r < best:
-                best = r
-        self.front_clear = best
+            if abs(a) <= flim and r < best_f:
+                best_f = r
+            # 后方锥角：以 ±pi 为中心
+            if abs(abs(a) - math.pi) <= rlim and r < best_r:
+                best_r = r
+        self.front_clear = best_f
+        self.rear_clear = best_r
 
     def _slew(self, cur: float, tgt: float, acc: float, dt: float) -> float:
         d = tgt - cur
@@ -102,11 +109,18 @@ class CmdShaper(Node):
         tv, tw = self.t_v, self.t_w
         if self.watchdog > 0 and age > self.watchdog:
             tv, tw = 0.0, 0.0
-        # 雷达安全层：前方太近就不许前进（倒车不受限）
+        # 雷达安全层：前方太近不许前进，后方太近不许倒车
         if self.front_clear < self.stop_m and tv > 0.0:
             if self.c_v > 0.02:
                 self.get_logger().warn(
                     f"前方 {self.front_clear:.2f}m < {self.stop_m:.2f}m，禁止前进",
+                    throttle_duration_sec=1.0,
+                )
+            tv = 0.0
+        if self.rear_clear < self.stop_m and tv < 0.0:
+            if self.c_v < -0.02:
+                self.get_logger().warn(
+                    f"后方 {self.rear_clear:.2f}m < {self.stop_m:.2f}m，禁止倒车",
                     throttle_duration_sec=1.0,
                 )
             tv = 0.0
@@ -132,6 +146,7 @@ def main() -> int:
     ap.add_argument("--watchdog", type=float, default=0.5, help="秒；0 关闭")
     ap.add_argument("--safety-stop-m", type=float, default=0.25, help="0 关闭雷达安全层")
     ap.add_argument("--front-cone", type=float, default=30.0, help="前方锥角半宽（度）")
+    ap.add_argument("--rear-cone", type=float, default=35.0, help="后方锥角半宽（度）")
     ap.add_argument("--rate", type=float, default=20.0)
     ap.add_argument("--allow-reverse", action="store_true")
     ap.add_argument("--max-reverse", type=float, default=0.25, help="倒车速度上限 m/s")

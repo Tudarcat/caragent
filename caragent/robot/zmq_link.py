@@ -156,9 +156,10 @@ class ZMQLink(RobotLink):
                     stop_m=self.stop_m,
                     slow_m=self.slow_m,
                     stats={
-                        "front": _cone(0.0),
-                        "left": _cone(90.0),
-                        "right": _cone(-90.0),
+                        "front": clr.get("front", _cone(0.0)),
+                        "left": clr.get("left", _cone(90.0)),
+                        "right": clr.get("right", _cone(-90.0)),
+                        "rear": clr.get("rear", _cone(180.0)),
                     },
                 )
                 lidar_jpeg = _jpeg_rgb(img, quality=80)
@@ -167,6 +168,13 @@ class ZMQLink(RobotLink):
                     render_polar(r_arr, a_min, a_inc), quality=80
                 )
 
+        # clearance 在 obs["pose"] 里（不是顶层）
+        clr = pose.get("clearance") or {}
+
+        def _clr(name) -> float:
+            v = clr.get(name)
+            return math.inf if v is None else float(v)
+
         snap = RobotSnapshot(
             t=now(),
             v=float(d.get("v", 0.0)),
@@ -174,6 +182,10 @@ class ZMQLink(RobotLink):
             x=float(pose.get("x", 0.0)),
             y=float(pose.get("y", 0.0)),
             yaw=float(pose.get("yaw", 0.0)),
+            front_m=_clr("front"),
+            left_m=_clr("left"),
+            right_m=_clr("right"),
+            rear_m=_clr("rear"),
             image_jpeg=d.get("image_jpeg"),
             lidar_jpeg=lidar_jpeg,
             stale=stale,
@@ -181,15 +193,9 @@ class ZMQLink(RobotLink):
                 "source": "zmq",
                 "age_s": round(age, 3),
                 "rx_packets": self._rx,
-                "clearance": pose.get("clearance") or {},
+                "clearance": clr,
             },
         )
-        # bridge 已经算好了三向净空就复用（避免两套算法不一致）
-        cl = pose.get("clearance") or {}
-        if cl:
-            snap.front_m = float(cl.get("front", math.inf))
-            snap.left_m = float(cl.get("left", math.inf))
-            snap.right_m = float(cl.get("right", math.inf))
         return snap
 
     # ---------------- 下发指令 ----------------
