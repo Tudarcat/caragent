@@ -27,7 +27,8 @@ def main() -> int:
 
     print(f"agent    : 就绪={d.get('ready')}  链路={d.get('link')}  模型={d.get('model')}  "
           f"stale={s.get('stale')}  busy={d.get('busy')}")
-    print(f"净空     : 前 {num(c.get('front'))} / 左 {num(c.get('left'))} / 右 {num(c.get('right'))} m")
+    print(f"净空     : 前 {num(c.get('front'))} / 左 {num(c.get('left'))} / 右 {num(c.get('right'))}"
+          f" / 后 {num(c.get('rear'))} m")
     print(f"位姿     : ({num(p.get('x'))}, {num(p.get('y'))})  yaw {num(p.get('yaw_deg'), 1)}°  "
           f"v {num(v.get('linear_mps'))} m/s  ω {num(v.get('angular_rps'))} rad/s")
     if d.get("startup_error"):

@@ -168,7 +168,15 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
 
-    uvicorn.run(app, host=cfg.web.host, port=cfg.web.port, log_level="info")
+    # 注意：uvicorn 在 startup 时**会覆盖**上面装的自定义 signal handler，
+    # 所以真正管用的是它自己的优雅退出超时。SSE 是长连接，不设这个会一直等。
+    uvicorn.run(
+        app,
+        host=cfg.web.host,
+        port=cfg.web.port,
+        log_level="info",
+        timeout_graceful_shutdown=3,
+    )
     return 0
 
 

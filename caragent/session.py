@@ -83,7 +83,22 @@ class Session:
             return
         handle = create_llm(self.cfg.llm)  # 可能抛 LLMConfigError
         self.robot = create_link(self.cfg.robot, self.cfg.vision, self.cfg.tools)
-        await self.robot.start()
+        self.link_error: str | None = None
+        # 上一个实例没退干净时 5542 会短暂被占，重试几次比直接失败友好
+        last_exc: Exception | None = None
+        for attempt in range(1, 4):
+            try:
+                await self.robot.start()
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                log.warning("链路启动失败（第 %d 次）：%s", attempt, exc)
+                if attempt < 3:
+                    await asyncio.sleep(2.0)
+        if last_exc is not None:
+            self.link_error = f"{type(last_exc).__name__}: {last_exc}"
+            raise last_exc
         self.ctx = ToolContext(
             robot=self.robot,
             robot_cfg=self.cfg.robot,

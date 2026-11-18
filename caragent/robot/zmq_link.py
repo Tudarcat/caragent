@@ -133,6 +133,13 @@ class ZMQLink(RobotLink):
         d = self._latest
         pose = d.get("pose") or {}
         scan = d.get("scan") or {}
+        # 净空要先取出来：雷达图左下角那行 F/L/R/B 数字直接用它
+        clr = pose.get("clearance") or {}
+
+        def _clr(name) -> float:
+            v = clr.get(name)
+            return math.inf if v is None else float(v)
+
         lidar_jpeg = None
         ranges = scan.get("ranges")
         if ranges is not None and len(ranges) > 0:
@@ -169,12 +176,6 @@ class ZMQLink(RobotLink):
                 )
 
         # clearance 在 obs["pose"] 里（不是顶层）
-        clr = pose.get("clearance") or {}
-
-        def _clr(name) -> float:
-            v = clr.get(name)
-            return math.inf if v is None else float(v)
-
         snap = RobotSnapshot(
             t=now(),
             v=float(d.get("v", 0.0)),
