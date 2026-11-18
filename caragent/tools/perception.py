@@ -71,7 +71,7 @@ class PerceptionTools:
             self.ctx.last_image_jpeg = snap.image_jpeg
         if want in ("lidar", "both", "scan") and snap.lidar_jpeg:
             images.append(snap.lidar_jpeg)
-            tags.append("雷达极坐标图（底部=近，左右=两侧空间）")
+            tags.append("雷达俯视图（车在中心、上=前、左=左；左下角标了 F/L/R/B 四向米数）")
 
         if not images:
             return ToolResult(

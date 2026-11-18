@@ -37,7 +37,7 @@ class RobotSnapshot:
     rear_m: float = math.inf
     # 图像（JPEG 字节，直接能塞给 LLM）
     image_jpeg: bytes | None = None
-    # 雷达极坐标图（可选，vision.include_lidar 打开时才有）
+    # 雷达俯视图（可选，vision.include_lidar 打开时才有）
     lidar_jpeg: bytes | None = None
     # 数据是否过期（链路断/仿真未启动）
     stale: bool = False
