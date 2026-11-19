@@ -11,7 +11,7 @@ echo "ROS 环境: $(ros_describe)"
 
 if ! docker image inspect "$ROS_IMAGE" >/dev/null 2>&1 && [ -z "${CONTAINER:-}" ]; then
     c_red "找不到镜像 $ROS_IMAGE"
-    echo "  请先用 ~/桌面/ROS/setup_humble_docker.sh 构建，或设置 ROS_IMAGE=<镜像名>"
+    echo "  请先自行构建 Humble 镜像并设置 ROS_IMAGE=<镜像名>（见 README）"
     exit 1
 fi
 

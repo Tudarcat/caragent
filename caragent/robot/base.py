@@ -5,7 +5,7 @@ agent 核心只认 `RobotLink` 这三个动作：
     cmd()       下发速度
     estop()     立刻停
 
-这样 `fake_link`（本地仿真）和 `zmq_link`（接 smolvla 的 ros_bridge）可以互换，
+这样 `fake_link`（本地仿真）和 `zmq_link`（接本项目 `ros/ros_bridge.py`）可以互换，
 测试和实车走完全相同的上层代码。
 """
 

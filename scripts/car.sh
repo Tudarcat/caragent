@@ -14,8 +14,7 @@
 # 说明：相机图像不需要在这里另开通道 —— agent 通过 scripts/run_bridge.sh
 # 订阅 /image_raw/compressed 拿到帧。
 #
-# 这个脚本从 ~/桌面/ROS/connect_wheeltec.sh 收编过来，只保留 agent 真正用到的部分
-# （录包/建图/rviz 那些属于 smolvla 的数据管线）。踩过的坑都留在注释里。
+# 这里只保留 agent 真正用到的车端控制与诊断部分；实车调试踩过的坑都留在注释里。
 # ══════════════════════════════════════════════════════════════════════
 set -uo pipefail
 

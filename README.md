@@ -27,8 +27,11 @@ LLM 可插拔（当前 DeepSeek，换厂商只加一个文件）。整个项目*
 ## 快速开始
 
 ```bash
-cd /home/ydwu/桌面/ml/caragent
-export PY=/home/ydwu/ml/ml_venv_uv/bin/python
+cd /path/to/caragent
+
+# Python 解释器默认用系统 python3。依赖若装在虚拟环境里，二选一：
+export PY=/path/to/your/venv/bin/python      # 方式一：环境变量
+# ./scripts/up.sh --python /path/to/python   # 方式二：启动时传参（与 PY 等价）
 
 # ① 不接车，先用仿真车把界面和提示词调通
 ./scripts/up.sh --fake          # → http://127.0.0.1:8850
@@ -82,8 +85,8 @@ caragent/
 └── tests/                63 个测试，不联网不花钱不需要车
 ```
 
-> `ros/` 与 `scripts/` 里的连接/桥接逻辑从 `~/桌面/ROS/connect_wheeltec.sh` 和
-> `ml/smolvla/scripts/` 收编而来，只保留 agent 真正用到的部分；踩过的坑都写在注释里。
+> `ros/` 与 `scripts/` 里的连接/桥接逻辑为本项目自包含实现，只保留 agent 真正用到的部分；
+> 实车调试踩过的坑都写在注释里。
 
 | 环境变量 | 作用 |
 |---|---|
@@ -91,7 +94,7 @@ caragent/
 | `CARAGENT_LLM_PROVIDER` | `deepseek` / `fake` / `openai_compatible` |
 | `CARAGENT_MODEL` | 覆盖模型名 |
 | `CARAGENT_ROBOT_LINK` | `fake` / `zmq` |
-| `PY` / `ROS_IMAGE` / `CONTAINER` | 换 Python、换镜像、复用已有容器 |
+| `PY`（或 `--python`）/ `ROS_IMAGE` / `CONTAINER` | 换 Python、换镜像、复用已有容器 |
 
 ---
 
@@ -413,7 +416,7 @@ SSE 是长连接，uvicorn 优雅退出会一直等它断。现在收到 SIGTERM
 ## 测试
 
 ```bash
-$PY -m pytest tests/ -q          # 63 个用例，不联网、不花钱、不需要车
+python3 -m pytest tests/ -q      # 63 个用例，不联网、不花钱、不需要车
 ```
 
 | 文件 | 覆盖 |

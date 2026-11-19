@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # 一键拉起：桥接 + 整形器 + agent（浏览器自己开 http://127.0.0.1:8850）
 #
-#   ./scripts/up.sh            全套（假设车端已经 ./scripts/car.sh start 过）
-#   ./scripts/up.sh --fake     不接车，用仿真车（写代码/调提示词时用）
-#   ./scripts/up.sh --car      先起车端（chassis+lidar+camera）再起全套
+#   ./scripts/up.sh                  全套（假设车端已经 ./scripts/car.sh start 过）
+#   ./scripts/up.sh --fake           不接车，用仿真车（写代码/调提示词时用）
+#   ./scripts/up.sh --car            先起车端（chassis+lidar+camera）再起全套
+#   ./scripts/up.sh --python PATH    指定 Python 解释器（等价环境变量 PY=PATH）
+#   PY=PATH ./scripts/up.sh          通过环境变量指定 Python 解释器
 #
 # 会检查每一步是否真的起来了，失败就明确告诉你差哪一环。
 set -euo pipefail
@@ -12,15 +14,34 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_ros.sh
 source "$SCRIPT_DIR/_ros.sh"
 
-PY="${PY:-/home/ydwu/ml/ml_venv_uv/bin/python}"
+# Python 解释器优先级：--python/-p 传参 > 环境变量 PY > 系统 python3
+PY="${PY:-python3}"
 MODE="real"
-for arg in "$@"; do
+args=("$@")
+i=0
+while [ "$i" -lt "$#" ]; do
+    arg="${args[$i]}"
     case "$arg" in
         --fake) MODE="fake" ;;
         --car)  MODE="car" ;;
-        -h|--help) sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --python|-p)
+            i=$((i + 1))
+            if [ "$i" -ge "$#" ] || [ -z "${args[$i]:-}" ]; then
+                echo "[error] --python 后面需要跟一个 Python 解释器路径" >&2
+                exit 1
+            fi
+            PY="${args[$i]}" ;;
+        -h|--help) sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "[error] 未知参数: $arg（用 --help 看用法）" >&2; exit 1 ;;
     esac
+    i=$((i + 1))
 done
+
+if ! command -v "$PY" >/dev/null 2>&1; then
+    c_red "[error] 找不到 Python 解释器: $PY"
+    echo "  用 PY=/path/to/python ./scripts/up.sh 或 ./scripts/up.sh --python /path/to/python 指定"
+    exit 1
+fi
 
 PORT="$(cfg_get web.port)"; PORT="${PORT:-8850}"
 LOG_DIR="${CARAGENT_LOG_DIR:-$HOME/.cache/caragent}"

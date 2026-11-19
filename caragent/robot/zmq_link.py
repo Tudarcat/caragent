@@ -1,10 +1,10 @@
-"""接 smolvla 项目的 `ros_bridge.py`（ZMQ）。
+"""接本项目 `ros/ros_bridge.py` 的 ZMQ 链路。
 
 链路：
     [容器 py3.10] ros_bridge.py ──obs(pickle)──▶ 5541 ──▶ 本文件
                   ros_bridge.py ◀──act(pickle)── 5542 ◀── 本文件
 
-约定（与 smolvla/r550_vla/ros2/ros_bridge.py 对齐）：
+约定（与本项目 `ros/ros_bridge.py` 对齐）：
 * bridge **bind** obs 端口（5541），我们 connect；
 * 我们 **bind** act 端口（5542），bridge connect；
 * 报文是 pickle，obs 里含 image_jpeg / scan / v,w / pose。
@@ -73,7 +73,7 @@ class ZMQLink(RobotLink):
         try:
             self._act_sock.bind(self.act_ep)
         except Exception as exc:  # noqa: BLE001
-            log.error("act 端口 %s 绑定失败：%s（是不是 smolvla 的 policy_server 还占着？）", self.act_ep, exc)
+            log.error("act 端口 %s 绑定失败：%s（端口可能被其他进程占用）", self.act_ep, exc)
             raise
         self._task = asyncio.create_task(self._rx_loop(), name="zmq-link-rx")
         log.info("ZMQLink: obs=%s  act=%s", self.obs_ep, self.act_ep)
