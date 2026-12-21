@@ -199,17 +199,23 @@ class Bridge:
 
     # ---- ZMQ ------------------------------------------------------
     def _tick_publish(self) -> None:
-        if self.img_bytes is None or self.scan is None:
-            if self.n_img == 0:
-                self.node.get_logger().warn("等图像中…", throttle_duration_sec=3.0)
+        # 只要雷达还在就继续发布车况：相机挂了不该让里程计/雷达一起"失踪"。
+        if self.scan is None:
+            self.node.get_logger().warn("等雷达中…", throttle_duration_sec=3.0)
             return
         now = time.time()
-        if now - self.img_t > self.args.stale:
-            self.node.get_logger().warn("图像超时", throttle_duration_sec=2.0)
-            return
+        image_age = (now - self.img_t) if self.img_t else None
+        image_ok = self.img_bytes is not None and image_age is not None and image_age <= self.args.stale
+        if not image_ok:
+            self.node.get_logger().warn(
+                f"图像不可用（age={image_age if image_age is not None else -1:.1f}s），"
+                "继续发布雷达/里程计",
+                throttle_duration_sec=5.0,
+            )
         obs = {
             "t": now,
-            "image_jpeg": self.img_bytes,
+            "image_jpeg": self.img_bytes if image_ok else None,
+            "image_age_s": round(image_age, 3) if image_age is not None else None,
             "scan": self.scan,
             "camera": self.camera,
             "v": self.v,

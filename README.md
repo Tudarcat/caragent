@@ -86,7 +86,7 @@ caragent/
 ├── config/
 │   ├── caragent.yaml     唯一配置源（话题、端口、限幅、阈值、伺服参数、推理强度）
 │   └── camera.yaml       相机标定（由 /camera_info 读出；实时读取失败时兜底）
-└── tests/                77 个测试，不联网不花钱不需要车
+└── tests/                80 个测试，不联网不花钱不需要车
 ```
 
 > `ros/` 与 `scripts/` 里的连接/桥接逻辑为本项目自包含实现，只保留 agent 真正用到的部分；
@@ -483,6 +483,35 @@ Assertion failed: !_more (src/fq.cpp:80)
 早期净空只有前/左/右三路，整形器只拦前进。`car_drive(-x)` 等于盲开。
 现在补齐四层（桥接算 `rear`、整形器拦倒车、工具守卫、图上 `B` 读数）。
 
+### 6. usb_cam 0.6.1 的 MJPEG 内存泄漏 → OOM 杀掉相机
+
+**症状**：网页显示"车况断开"；`/api/status` 的 `stale=true`；bridge 日志持续
+"图像超时"；但 ping、`/scan`、`/odom` 都正常。
+
+**定位**：
+
+- 车上 `usb_cam_node_exe` 不见了（launch 父进程还在），相机话题无 publisher
+- `dmesg`：`Out of memory: Killed process ... usb_cam_node_ex`，`anon-rss: 6201360kB`
+- 重启后 RSS 以 **≈2.3 MB/s** 线性上涨（96MB → 6GB，约 45 分钟耗尽 7GB 内存）
+- 车上源码 `usb_cam-ros2` 是 **0.6.1**：`MJPEG2RGB::convert()` 每帧
+  `av_new_packet()` 后又 `av_packet_from_data()` 覆盖 `data`，且从不 `av_packet_unref()`，
+  每帧泄漏一个 packet（上游已由 PR #279 修复）
+
+**修复**：
+
+1. 车上 `usb_cam` 按上游方案改为"每帧新建 AVPacket → 拷贝 → 发送 → `av_packet_free`"。
+   补丁保存在 `tools/usb_cam_mjpeg_leak.patch`
+2. `colcon build --packages-select usb_cam --symlink-install`（车系统时间是 2000 年，
+   老 build 文件时间戳在 2026 年 → make 会跳过重编；这次删掉 `build/usb_cam` 强制重建）
+3. 重启相机后 RSS 稳定在 **~96 MB**（45 秒+ 多次采样不变）
+
+**顺带的架构修复**：bridge 以前只要图像超时就**整帧 obs 都不发**，导致相机一挂连
+雷达/里程计也一起"失踪"（就是这次看到"车况断开"的直接原因）。现在：
+
+- 只要 `/scan` 还在就继续发 obs；图像过期时 `image_jpeg=null` 并附 `image_age_s`
+- agent 的 `car_look` 会说明"相机画面暂不可用"，`car_state` 仍可用
+- 即使相机驱动再挂，车况与安全层也不会跟着断（回归测试 `test_ros_bridge.py`）
+
 ### 5. 停 agent 曾经必须 `kill -9`
 
 SSE 是长连接，uvicorn 优雅退出会一直等它断。现在收到 SIGTERM 后最多 2 秒硬退。
@@ -492,7 +521,7 @@ SSE 是长连接，uvicorn 优雅退出会一直等它断。现在收到 SIGTERM
 ## 测试
 
 ```bash
-python3 -m pytest tests/ -q      # 77 个用例，不联网、不花钱、不需要车
+python3 -m pytest tests/ -q      # 80 个用例，不联网、不花钱、不需要车
 ```
 
 | 文件 | 覆盖 |
@@ -503,6 +532,7 @@ python3 -m pytest tests/ -q      # 77 个用例，不联网、不花钱、不需
 | `test_web.py` | 全部 HTTP 接口、SSE 首帧带车况、晚连接者不收旧事件、历史回放 |
 | `test_frontend_contract.py` | JS 引用的 DOM id 都存在、接口都存在、事件都有处理分支、高亮目标存在 |
 | `test_camera.py` | 相机标定读取、FOV 计算、去畸变尺寸/元信息、禁用/坏图兜底 |
+| `test_ros_bridge.py` | 相机过期时仍发布雷达/里程计、无雷达时不发（安全） |
 | `test_zmq_link.py` | obs→快照：四向净空、camera_info 去畸变、后备标定文件、关闭去畸变 |
 
 仿真底盘可以调成真车那样"肉"来复现问题：

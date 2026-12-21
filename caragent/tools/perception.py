@@ -87,10 +87,15 @@ class PerceptionTools:
         if not images:
             return ToolResult(
                 False,
-                f"没有拿到 {what} 画面（该路数据未接入）。",
-                {"requested": what},
+                f"没有拿到 {what} 画面（链路数据过期或相机驱动未运行）。",
+                {"requested": what, "stale": snap.stale, "age_s": (snap.extra or {}).get("age_s")},
                 reason="no_image",
             )
+        missing = []
+        if want in ("front", "both", "camera", "rgb") and not snap.image_jpeg:
+            missing.append("相机")
+        if want in ("lidar", "both", "scan") and not snap.lidar_jpeg:
+            missing.append("雷达")
 
         def _m(x: float) -> str:
             return f"{x:.2f} m" if math.isfinite(x) else "未知"
@@ -112,9 +117,10 @@ class PerceptionTools:
             "age_s": (snap.extra or {}).get("age_s"),
             "reason": reason,
         }
+        note = f"（{'/'.join(missing)}画面暂不可用）" if missing else ""
         return ToolResult(
             True,
-            f"已附上 {'、'.join(tags)}（{len(images)} 张）。{clr_txt}。",
+            f"已附上 {'、'.join(tags)}（{len(images)} 张）。{clr_txt}。{note}",
             detail,
             reason="ok",
             images=images,
