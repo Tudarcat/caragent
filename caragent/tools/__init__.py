@@ -6,7 +6,7 @@
 |------------|---------------------------------|--------------|
 | car_state  | 读车况（数值，最省 token）       | 否           |
 | car_look   | 要画面（相机 / 雷达俯视图）      | 否           |
-| car_move   | 开环：按速度和时长走一小步        | 超阈值时     |
+| car_move   | 按速度×时长（纯直行/转向内部闭环） | 超阈值时     |
 | car_drive  | 闭环：走指定距离（odom 反馈）     | 超阈值时     |
 | car_turn   | 闭环：转指定角度（odom 反馈）     | 超阈值时     |
 | car_wait   | 原地等待                        | 否           |
@@ -52,20 +52,21 @@ TOOL_NAMES = [
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "car_state": (
-        "读取当前车况：位置(x,y)、朝向、线速度、角速度、正前/左/右三向净空（米）。"
-        "**不含图像**，最省 token。每次行动前后都建议调用一次来确认状态。"
+        "读取当前车况：位置(x,y)、朝向、线速度、角速度、前/后/左/右四向净空（米）、数据年龄。"
+        "**不含图像**，最省 token。需要精确数值时调用。"
     ),
     "car_look": (
-        "看一眼画面。what=front 取相机前视；lidar 取雷达俯视图（车在中心、上=前、左=左，左下角有 F/L/R/B 米数）；"
-        "both 两张都要（更贵）。移动之后想确认结果时调用。"
+        "看一眼画面。what=front 取相机前视（已标定去畸变，结果会给出视场角）；"
+        "lidar 取雷达俯视图（车在中心、上=前、左=左，左下角有 F/L/R/B 米数）；"
+        "both 两张都要（更贵）。结果文本里同时附带四向净空米数。移动之后想确认结果时调用。"
     ),
     "car_move": (
-        "**开环**移动：按给定线速度/角速度持续指定时长。适合'往前挪一点点看看'这类不需要精确距离的动作。"
-        "时长越短越好（1~3 秒），走完再调用 car_state / car_look 观察。"
+        "按给定线速度/角速度持续指定时长。纯直行/纯转向会自动按闭环执行；精确距离用 car_drive。"
+        "适合'往前挪一点点看看'这类不需要精确距离的动作。"
     ),
     "car_drive": (
         "**闭环**移动：沿当前车头方向行驶指定距离（米），靠里程计反馈自动停在目标附近。"
-        "负值表示倒车。需要'再前进 0.5 米''退出 0.3 米'这种精确距离时用它，比 car_move 准。"
+        "负值表示倒车。需要'再前进 1 米''退出 0.3 米'这种精确距离时用它。"
     ),
     "car_turn": (
         "**闭环**转向：旋转指定角度（度）。正=左转（逆时针），负=右转。"
@@ -86,6 +87,8 @@ def make_tools(ctx: ToolContext) -> list[BaseTool]:
         ctx.tools_cfg.limits,
         tol_m=ctx.tools_cfg.drive.tolerance_m,
         tol_deg=ctx.tools_cfg.turn.tolerance_deg,
+        stop_m=ctx.tools_cfg.drive.stop_front_m,
+        slow_m=ctx.tools_cfg.drive.slow_front_m,
     )
     p, m, x = PerceptionTools(ctx), MotionTools(ctx), MiscTools(ctx)
 

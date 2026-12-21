@@ -90,8 +90,8 @@ def render_bev(
     angle_increment: float,
     size: int = 480,
     range_m: float = 6.0,
-    stop_m: float = 0.35,
-    slow_m: float = 0.8,
+    stop_m: float = 0.2,
+    slow_m: float = 0.6,
     min_range: float = 0.10,
     stats: dict | None = None,
 ) -> np.ndarray:
@@ -130,7 +130,7 @@ def render_bev(
         x1, y1 = w2s(range_m * np.cos(a), range_m * np.sin(a))
         d.line([x0, y0, x1, y1], fill=_TICK, width=1)
 
-    # —— 安全圈：0.35 m 禁行 / 0.8 m 慢速 ——
+    # —— 安全圈：禁行 / 慢速（半径由配置传入，默认 0.2 / 0.6 m）——
     for m, col in ((slow_m, _SLOW), (stop_m, _STOP)):
         rr = m * scale
         d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=(*col, 170), width=2 if m == stop_m else 1)

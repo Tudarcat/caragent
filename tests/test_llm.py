@@ -120,3 +120,26 @@ def test_fake_provider_build():
     h = FakeProvider(LLMConfig(provider="fake", model="script")).build()
     assert h.meta.provider == "fake"
     assert h.chat.bind_tools([]) is h.chat  # 必须支持 bind_tools
+
+
+def test_reasoning_effort_default_is_low():
+    from caragent.config import LLMConfig
+
+    assert LLMConfig().reasoning_effort == "low"
+
+
+def test_reasoning_effort_passed_to_chat_model(monkeypatch):
+    """推理强度要真正传给模型（不是只存在配置里）。"""
+    monkeypatch.setenv("CARAGENT_TEST_KEY", "sk-test-key-xxxxxxxx")
+    cfg = LLMConfig(
+        provider="deepseek",
+        api_key_env="CARAGENT_TEST_KEY",
+        api_key_file="/nonexistent",
+        reasoning_effort="high",
+    )
+    h = DeepSeekProvider(cfg).build()
+    assert getattr(h.chat, "reasoning_effort", None) == "high"
+    # DeepSeek 用子类保留 reasoning_content（langchain-openai 默认会丢掉）
+    from caragent.llm.deepseek import DeepSeekChatOpenAI
+
+    assert isinstance(h.chat, DeepSeekChatOpenAI)

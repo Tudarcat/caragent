@@ -26,11 +26,15 @@ def main() -> int:
         return "—" if x is None else f"{x:.{nd}f}"
 
     print(f"agent    : 就绪={d.get('ready')}  链路={d.get('link')}  模型={d.get('model')}  "
-          f"stale={s.get('stale')}  busy={d.get('busy')}")
+          f"推理={d.get('reasoning_effort')}  stale={s.get('stale')}  busy={d.get('busy')}")
     print(f"净空     : 前 {num(c.get('front'))} / 左 {num(c.get('left'))} / 右 {num(c.get('right'))}"
           f" / 后 {num(c.get('rear'))} m")
     print(f"位姿     : ({num(p.get('x'))}, {num(p.get('y'))})  yaw {num(p.get('yaw_deg'), 1)}°  "
           f"v {num(v.get('linear_mps'))} m/s  ω {num(v.get('angular_rps'))} rad/s")
+    cam = s.get("camera") or {}
+    if cam:
+        print(f"相机     : {cam.get('width')}x{cam.get('height')} {cam.get('model', '')} "
+              f"fov={cam.get('fov_x_deg')}° 去畸变={cam.get('undistorted')} source={cam.get('source')}")
     if d.get("startup_error"):
         print(f"启动错误 : {d['startup_error']}")
     return 0

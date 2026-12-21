@@ -41,6 +41,9 @@ class LLMConfig(BaseModel):
     max_tokens: int = 2048
     timeout_s: float = 120.0
     max_rounds: int = 12
+    # 推理强度：low / medium / high（默认 low，UI 可切）。
+    # None 表示不传这个参数（某些 OpenAI 兼容端点可能不接受）。
+    reasoning_effort: Literal["low", "medium", "high"] | None = "low"
 
 
 class ZMQLinkConfig(BaseModel):
@@ -140,6 +143,11 @@ class VisionConfig(BaseModel):
     # 雷达图风格：bev=俯视散点（推荐）/ strip=旧的极坐标条带
     lidar_style: str = "bev"
     lidar_range_m: float = 6.0
+    # 前视相机去畸变（用 /camera_info 的内参+畸变系数）
+    undistort: bool = True
+    undistort_alpha: float = 0.0
+    # 后备标定文件（/camera_info 没收到时用；相对仓库根）
+    camera_config: str = "config/camera.yaml"
     jpeg_quality: int = 80
     max_side: int = 1024
 
@@ -173,6 +181,7 @@ class RosConfig(BaseModel):
     domain_id: int = 42
     image: str = "/image_raw/compressed"
     image_is_compressed: bool = True
+    camera_info: str = "/camera_info"
     lidar: str = "/scan"
     odom: str = "/odom"
     cmd_raw: str = "/cmd_vel_raw"

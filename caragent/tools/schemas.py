@@ -35,7 +35,7 @@ def _move_args(robot: RobotConfig, lim: LimitsConfig) -> type[BaseModel]:
                 le=robot.linear_max,
                 description=(
                     f"线速度，单位 m/s。正=前进，负=倒车。硬上限 ±{robot.linear_max:.2f}。"
-                    "室内走廊建议 0.08~0.18；接近障碍时 ≤0.10。"
+                    "空旷处建议 0.2~0.4；接近障碍时 ≤0.2。"
                 ),
             ),
         ),
@@ -47,7 +47,7 @@ def _move_args(robot: RobotConfig, lim: LimitsConfig) -> type[BaseModel]:
                 le=robot.angular_max,
                 description=(
                     f"角速度，单位 rad/s。正=左转（逆时针），负=右转。硬上限 ±{robot.angular_max:.2f}。"
-                    "直行填 0；走廊微调 0.15~0.35；原地转向 0.5~0.8。"
+                    "直行填 0；走廊微调 0.2~0.5；原地转向 0.6~1.2。"
                 ),
             ),
         ),
@@ -59,7 +59,7 @@ def _move_args(robot: RobotConfig, lim: LimitsConfig) -> type[BaseModel]:
                 le=lim.move_max_duration_s,
                 description=(
                     f"本动作持续秒数，上限 {lim.move_max_duration_s:g}。"
-                    "推荐 1~3 秒走一小步，走完再观察；不要一次发 8 秒盲开。"
+                    "推荐 1~2 秒。纯直行/纯转向会自动走闭环；精确距离用 car_drive。"
                 ),
             ),
         ),
@@ -81,18 +81,18 @@ def _drive_args(robot: RobotConfig, lim: LimitsConfig, tol_m: float) -> type[Bas
                 lt=lim.drive_max_distance_m,
                 description=(
                     f"沿**当前车头方向**要行驶的距离，单位米。正=前进，负=倒车。"
-                    f"单次建议 ≤1.0，上限 ±{lim.drive_max_distance_m:g}。"
-                    f"闭环控制，到位精度约 ±{tol_m * 100:.0f}cm。"
+                    f"单次建议 ≤3.0，上限 ±{lim.drive_max_distance_m:g}。"
+                    f"闭环控制，到位精度约 ±{tol_m * 100:.0f}cm；行驶中会检查前后净空。"
                 ),
             ),
         ),
         linear_mps=(
             float,
             Field(
-                0.12,
+                0.35,
                 gt=0,
                 le=robot.linear_max,
-                description=f"行驶速度的**绝对值**（方向由 distance_m 的符号决定），建议 0.08~0.18，上限 {robot.linear_max:.2f}。",
+                description=f"行驶速度的**绝对值**（方向由 distance_m 的符号决定），建议 0.2~0.4，上限 {robot.linear_max:.2f}。",
             ),
         ),
         reason=(
@@ -120,17 +120,17 @@ def _turn_args(robot: RobotConfig, lim: LimitsConfig, tol_deg: float) -> type[Ba
         angular_rps=(
             float,
             Field(
-                0.45,
+                1.00,
                 gt=0,
                 le=robot.angular_max,
-                description=f"转动角速度的绝对值，建议 0.3~0.6，上限 {robot.angular_max:.2f}。",
+                description=f"转动角速度的绝对值，建议 0.6~1.2，上限 {robot.angular_max:.2f}。",
             ),
         ),
         reason=(str, Field(..., min_length=2, max_length=80, description="为什么要转（例如：对准左边走廊）。")),
     )
 
 
-def _look_args() -> type[BaseModel]:
+def _look_args(stop_m: float = 0.2, slow_m: float = 0.6) -> type[BaseModel]:
     return create_model(
         "CarLookArgs",
         what=(
@@ -138,9 +138,10 @@ def _look_args() -> type[BaseModel]:
             Field(
                 "front",
                 description=(
-                    "看什么：front=相机画面；lidar=雷达俯视图（车在中心、上=前、左=左，"
-                    "同心圆每 1 m，红圈 0.35 m 禁行线、琥珀圈 0.8 m 慢速线，"
-                    "左下角直接用文字标了 F/L/R 三向净空米数——读数优先看那行字）；"
+                    "看什么：front=相机前视（已做去畸变，返回文本会给出水平/垂直视场角）；"
+                    f"lidar=雷达俯视图（车在中心、上=前、左=左，同心圆每 1 m，"
+                    f"红圈 {stop_m:g} m 禁行线、琥珀圈 {slow_m:g} m 慢速线，"
+                    "左下角直接用文字标了 F/L/R/B 四向净空米数——读数优先看那行字）；"
                     "both=两张都要（token 更贵，只在需要判断空间时用）。"
                 ),
             ),
@@ -186,14 +187,19 @@ def _ask_args() -> type[BaseModel]:
 
 
 def build_schemas(
-    robot: RobotConfig, lim: LimitsConfig, tol_m: float = 0.06, tol_deg: float = 4.0
+    robot: RobotConfig,
+    lim: LimitsConfig,
+    tol_m: float = 0.06,
+    tol_deg: float = 4.0,
+    stop_m: float = 0.2,
+    slow_m: float = 0.6,
 ) -> dict[str, type[BaseModel]]:
     """一次性建好所有工具的 args_schema。"""
     return {
         "car_move": _move_args(robot, lim),
         "car_drive": _drive_args(robot, lim, tol_m),
         "car_turn": _turn_args(robot, lim, tol_deg),
-        "car_look": _look_args(),
+        "car_look": _look_args(stop_m, slow_m),
         "car_wait": _wait_args(lim),
         "car_stop": _stop_args(),
         "ask_human": _ask_args(),

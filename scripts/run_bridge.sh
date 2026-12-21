@@ -28,6 +28,7 @@ ros_run_tty python3 "$REPO_ROOT/ros/ros_bridge.py" \
   --image-topic "$(cfg_get ros.image)" \
   $COMPRESSED \
   --scan-topic "$(cfg_get ros.lidar)" \
+  --camera-info-topic "$(cfg_get ros.camera_info)" \
   --odom-topic "$(cfg_get ros.odom)" \
   --cmd-topic "$CMD_TOPIC" \
   --out-topic "$CMD_TOPIC" \

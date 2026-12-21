@@ -10,11 +10,13 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g,
 
 const CHAT_WINDOW = 5;          // 终端里默认保留几条消息
 const FLASH_MS = 1800;          // 遥测字段高亮时长
-const SAFE_FRONT = 0.35;        // 安全阈值（米），与 HUD 阈值线一致
 const BEV_SPAN_M = 8;           // 小地图覆盖范围（米）
+const DEFAULT_STOP_FRONT = 0.2; // 安全阈值（米）兜底，启动后由后端配置覆盖
 
 const state = {
   busy: false,
+  stopFront: DEFAULT_STOP_FRONT,
+  slowFront: 0.6,
   assistant: null,              // {el, textEl, text}
   thinking: "",
   activity: [],                 // [{id,name,args,status,duration,summary,result,shot}]
@@ -194,9 +196,18 @@ function anchorToInstruments(text) {
 
 function clearanceClass(m) {
   if (m == null) return "";
-  if (m < SAFE_FRONT) return "bad";
-  if (m < 0.8) return "warn";
+  if (m < state.stopFront) return "bad";
+  if (m < state.slowFront) return "warn";
   return "ok";
+}
+
+/** 阈值/限幅由后端配置决定，前端不写死（换配置不用改 JS） */
+function applyConfig(c) {
+  if (!c) return;
+  if (typeof c.stop_front_m === "number") state.stopFront = c.stop_front_m;
+  if (typeof c.slow_front_m === "number") state.slowFront = c.slow_front_m;
+  const th = $("hud-thresh");
+  if (th) th.title = `安全阈值 ${state.stopFront} m`;
 }
 
 function renderTelemetry(s) {
@@ -218,8 +229,12 @@ function renderTelemetry(s) {
   const cf = $("tel-front"), cs = $("tel-sides");
   cf.classList.toggle("bad", cls === "bad");
   cf.classList.toggle("warn", cls === "warn");
-  cs.classList.toggle("warn", left != null && left < 0.45);
-  cs.classList.toggle("bad", left != null && left < 0.3);
+  const sideMin = Math.min(
+    typeof left === "number" ? left : Infinity,
+    typeof right === "number" ? right : Infinity,
+  );
+  cs.classList.toggle("warn", sideMin < state.slowFront);
+  cs.classList.toggle("bad", sideMin < state.stopFront);
 
   // HUD
   $("hud-speed").textContent = Math.abs(v).toFixed(2);
@@ -229,9 +244,19 @@ function renderTelemetry(s) {
   const bar = $("hud-bar");
   bar.style.width = `${front == null ? 100 : Math.max(0, Math.min(100, (front / 2) * 100))}%`;
   bar.className = cls;
-  // 阈值线位置：0.35m / 2m 满量程
-  $("hud-thresh").style.left = `${(SAFE_FRONT / 2) * 100}%`;
+  // 阈值线位置：stop / 2m 满量程
+  $("hud-thresh").style.left = `${(state.stopFront / 2) * 100}%`;
   $("hud-time").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+
+  // 相机标定/去畸变状态（只显示真实拿到的信息）
+  const cam = s.camera || null;
+  const camEl = $("hud-cam");
+  if (camEl) {
+    const bits = [];
+    if (cam?.undistorted) bits.push("已校正");
+    if (cam?.fov_x_deg) bits.push(`FOV ${Math.round(cam.fov_x_deg)}°`);
+    camEl.textContent = bits.join(" · ");
+  }
 
   // 路径历史
   state.poses.push({ x: s.pose_m.x, y: s.pose_m.y, yaw: (s.pose_m.yaw_deg * Math.PI) / 180 });
@@ -298,6 +323,7 @@ async function pollStatus() {
     if (!r.ok) return;
     const d = await r.json();
     lastRtt = performance.now() - t0;
+    applyConfig(d.config);
     renderStatus(d);
     renderTelemetry(d.snapshot);
     renderLink(d);
@@ -337,6 +363,11 @@ function renderStatus(d) {
   const mode = d.link === "zmq" ? "实车" : "仿真";
   $("stat-mode").textContent = mode;
   $("hud-mode").textContent = mode;
+  const sel = $("reasoning-effort");
+  if (sel && d.reasoning_effort && sel.value !== d.reasoning_effort
+      && document.activeElement !== sel) {
+    sel.value = d.reasoning_effort;
+  }
   if (d.startup_error) {
     addSystemError("后端启动失败", d.startup_error,
       "检查 DEEPSEEK_API_KEY 与网络；或用 CARAGENT_LLM_PROVIDER=fake 先验证界面链路。");
@@ -346,7 +377,7 @@ function renderStatus(d) {
 /** 链路时效：实车用观测年龄，仿真显示"本地"，都拿不到就不编数字 */
 function renderLink(d) {
   const el = $("stat-link");
-  const age = d.snapshot?.extra?.age_s;
+  const age = d.snapshot?.age_s ?? d.snapshot?.extra?.age_s;
   if (d.link !== "zmq") {
     el.textContent = "链路 本地";
     return;
@@ -703,6 +734,21 @@ $("btn-estop").onclick = async () => {
   toast("已急停", "车已停止接收新动作");
 };
 
+$("reasoning-effort").addEventListener("change", async (e) => {
+  const level = e.target.value;
+  try {
+    const r = await fetch("/api/reasoning", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ level }),
+    });
+    if (!r.ok) throw new Error((await r.text()).slice(0, 200));
+    toast(`推理强度已切换为 ${level}`);
+  } catch (err) {
+    toast("切换推理强度失败", String(err.message || err));
+    pollStatus();
+  }
+});
+
 $("btn-reset").onclick = async () => {
   try {
     const r = await fetch("/api/reset", { method: "POST" });
@@ -753,6 +799,7 @@ async function boot() {
 
   renderQuick();
   if (injected) {
+    applyConfig(injected.config);
     renderStatus(injected.status || {});
     if (injected.snapshot) renderTelemetry(injected.snapshot);
     if (injected.pending?.request) showConfirm(injected.pending.request);

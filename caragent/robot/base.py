@@ -48,7 +48,7 @@ class RobotSnapshot:
 
     def describe(self) -> dict:
         """给 LLM 看的结构化描述（不含图像本体）。"""
-        return {
+        d = {
             "pose_m": {"x": round(self.x, 3), "y": round(self.y, 3), "yaw_deg": round(math.degrees(self.yaw), 1)},
             "velocity": {"linear_mps": round(self.v, 3), "angular_rps": round(self.w, 3)},
             "clearance_m": {
@@ -59,6 +59,13 @@ class RobotSnapshot:
             },
             "stale": self.stale,
         }
+        cam = (self.extra or {}).get("camera")
+        if cam:
+            d["camera"] = cam
+        age = (self.extra or {}).get("age_s")
+        if age is not None:
+            d["age_s"] = age
+        return d
 
 
 def _round(v: float, nd: int = 2) -> float | None:
@@ -133,7 +140,7 @@ def _jpeg_rgb(img: np.ndarray, quality: int = 80) -> bytes:
 
 
 def jpeg_from_bgr(img: np.ndarray, quality: int = 80) -> bytes:
-    """BGR ndarray -> JPEG bytes。用 PIL，避免依赖 opencv。"""
+    """BGR ndarray -> JPEG bytes"""
     import io
 
     from PIL import Image

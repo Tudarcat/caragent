@@ -79,3 +79,75 @@ async def test_snapshot_without_scan_still_works():
     s = await link.snapshot()
     assert s.lidar_jpeg is None
     assert s.front_m == 1.05
+
+
+def _calib_from_file() -> dict:
+    import yaml
+
+    return yaml.safe_load(open("config/camera.yaml", encoding="utf-8"))
+
+
+def _valid_jpeg() -> bytes:
+    import io
+
+    from PIL import Image
+
+    arr = np.full((480, 640, 3), 120, dtype=np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(arr).save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
+
+
+async def test_snapshot_undistorts_with_live_camera_info():
+    """桥接转发 /camera_info 时，快照里的图像应已去畸变，且元信息完整。"""
+    cfg = load_config()
+    link = ZMQLink(cfg.robot)
+    obs = _obs()
+    obs["image_jpeg"] = _valid_jpeg()
+    obs["camera"] = _calib_from_file()
+    link._latest = obs
+    link._latest_at = time.monotonic()
+
+    s = await link.snapshot()
+    cam = s.extra["camera"]
+    assert cam["undistorted"] is True
+    assert cam["available"] is True
+    assert cam["source"] == "camera_info"
+    assert cam["fov_x_deg"] > 0
+    assert s.image_jpeg and s.image_jpeg != obs["image_jpeg"]
+    # describe()（也就是 /api/status 和 car_state 看到的那份）要带上相机信息
+    assert s.describe()["camera"]["undistorted"] is True
+
+
+async def test_snapshot_uses_fallback_camera_file():
+    """没有 /camera_info 时退到 config/camera.yaml，不能是原图。"""
+    cfg = load_config()
+    link = ZMQLink(cfg.robot)
+    link.camera_file = "config/camera.yaml"
+    obs = _obs()
+    obs["image_jpeg"] = _valid_jpeg()
+    link._latest = obs
+    link._latest_at = time.monotonic()
+
+    s = await link.snapshot()
+    cam = s.extra["camera"]
+    assert cam["undistorted"] is True
+    assert "camera.yaml" in cam["source"]
+
+
+async def test_snapshot_undistort_disabled_keeps_raw():
+    cfg = load_config()
+    link = ZMQLink(cfg.robot)
+    from caragent.robot.camera import Undistorter
+
+    link._undistorter = Undistorter(alpha=0.0, enabled=False)
+    obs = _obs()
+    obs["image_jpeg"] = _valid_jpeg()
+    obs["camera"] = _calib_from_file()
+    link._latest = obs
+    link._latest_at = time.monotonic()
+
+    s = await link.snapshot()
+    assert s.image_jpeg == obs["image_jpeg"]
+    assert s.extra["camera"]["available"] is True
+    assert s.extra["camera"]["undistorted"] is False

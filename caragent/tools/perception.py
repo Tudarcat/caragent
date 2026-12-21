@@ -44,15 +44,18 @@ class PerceptionTools:
             prev = d.get("warning")
             d["warning"] = (prev + "；" if prev else "") + f"正后方 <{dcfg.stop_rear_m:g}m，不要倒车"
         rear_txt = f"{rear:.2f} m" if math.isfinite(rear) else "未知"
+        left_txt = f"{snap.left_m:.2f} m" if math.isfinite(snap.left_m) else "未知"
+        right_txt = f"{snap.right_m:.2f} m" if math.isfinite(snap.right_m) else "未知"
+        d["age_s"] = (snap.extra or {}).get("age_s")
         summary = (
             f"位置({snap.x:+.2f},{snap.y:+.2f})m 朝向{snap.yaw * DEG:+.0f}° "
             f"线速度{snap.v:+.2f}m/s 角速度{snap.w:+.2f}rad/s "
-            f"前方净空{front_txt} 后方净空{rear_txt}"
+            f"净空 前{front_txt} 后{rear_txt} 左{left_txt} 右{right_txt}"
         )
         return ToolResult(True, summary, d, reason="ok")
 
     async def car_look(self, what: str = "front", reason: str = "") -> ToolResult:
-        """看一眼画面（front=相机 / lidar=雷达极坐标 / both=两张）。"""
+        """看一眼画面（front=相机 / lidar=雷达俯视图 / both=两张）。"""
         snap = await self.ctx.robot.snapshot()
         if snap.stale:
             return ToolResult(
@@ -65,9 +68,17 @@ class PerceptionTools:
         want = (what or "front").lower().strip()
         images: list[bytes] = []
         tags: list[str] = []
+        cam = (snap.extra or {}).get("camera") or {}
         if want in ("front", "both", "camera", "rgb") and snap.image_jpeg:
             images.append(snap.image_jpeg)
-            tags.append("相机前视")
+            fov = cam.get("fov_x_deg")
+            if cam.get("undistorted"):
+                tags.append(
+                    f"相机前视（已去畸变，水平视场 {fov:.0f}°，垂直 {cam.get('fov_y_deg'):.0f}°）"
+                    if fov else "相机前视（已去畸变）"
+                )
+            else:
+                tags.append("相机前视")
             self.ctx.last_image_jpeg = snap.image_jpeg
         if want in ("lidar", "both", "scan") and snap.lidar_jpeg:
             images.append(snap.lidar_jpeg)
@@ -80,11 +91,31 @@ class PerceptionTools:
                 {"requested": what},
                 reason="no_image",
             )
-        front_txt = f"{snap.front_m:.2f} m" if math.isfinite(snap.front_m) else "未知"
+
+        def _m(x: float) -> str:
+            return f"{x:.2f} m" if math.isfinite(x) else "未知"
+
+        clr_txt = (
+            f"净空 前{_m(snap.front_m)} 后{_m(snap.rear_m)} "
+            f"左{_m(snap.left_m)} 右{_m(snap.right_m)}"
+        )
+        detail = {
+            "attached": tags,
+            "pose_m": snap.describe().get("pose_m"),
+            "clearance_m": {
+                "front": round(snap.front_m, 2) if math.isfinite(snap.front_m) else None,
+                "rear": round(snap.rear_m, 2) if math.isfinite(snap.rear_m) else None,
+                "left": round(snap.left_m, 2) if math.isfinite(snap.left_m) else None,
+                "right": round(snap.right_m, 2) if math.isfinite(snap.right_m) else None,
+            },
+            "camera": cam,
+            "age_s": (snap.extra or {}).get("age_s"),
+            "reason": reason,
+        }
         return ToolResult(
             True,
-            f"已附上 {'、'.join(tags)}（{len(images)} 张）。前方净空 {front_txt}。",
-            {"attached": tags, "pose_m": snap.describe().get("pose_m"), "reason": reason},
+            f"已附上 {'、'.join(tags)}（{len(images)} 张）。{clr_txt}。",
+            detail,
             reason="ok",
             images=images,
         )

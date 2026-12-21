@@ -25,6 +25,14 @@
     <span class="stat" id="stat-state"><i class="dot"></i><span id="stat-state-text">就绪</span></span>
     <span class="stat" id="stat-mode">仿真</span>
     <span class="stat" id="stat-link">链路 —</span>
+    <label class="stat stat-reasoning" title="大模型推理强度（切换后下一轮生效）">
+      <span>推理</span>
+      <select id="reasoning-effort" aria-label="大模型推理强度">
+        <option value="low">低</option>
+        <option value="medium">中</option>
+        <option value="high">高</option>
+      </select>
+    </label>
   </div>
 
   <button id="btn-estop" class="estop" title="立即停车（空格）">
@@ -51,6 +59,7 @@
     <div class="hud-top">
       <span class="live"><i></i>LIVE</span>
       <span class="hud-mode" id="hud-mode">仿真</span>
+      <span class="hud-cam" id="hud-cam"></span>
       <span class="hud-time mono" id="hud-time">--:--:--</span>
     </div>
 
@@ -61,7 +70,7 @@
       <div class="ro"><label>右</label><b class="mono" id="hud-right">—</b></div>
       <div class="clr">
         <i id="hud-bar"></i>
-        <s id="hud-thresh" title="安全阈值 0.35 m"></s>
+        <s id="hud-thresh" title="安全阈值"></s>
       </div>
     </div>
 

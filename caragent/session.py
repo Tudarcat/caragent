@@ -40,6 +40,7 @@ class SessionStatus:
     notes: str = ""
     turns: int = 0
     error: str | None = None
+    reasoning_effort: str | None = None
     extra: dict = field(default_factory=dict)
 
     def update(self, **kw) -> "SessionStatus":
@@ -58,6 +59,7 @@ class SessionStatus:
             "notes": self.notes,
             "turns": self.turns,
             "error": self.error,
+            "reasoning_effort": self.reasoning_effort,
             "extra": self.extra,
         }
 
@@ -68,13 +70,17 @@ class Session:
         # 每个 SSE 连接一个独立队列：新页面不会收到上一轮积压的旧事件
         self._subscribers: set[asyncio.Queue[Event]] = set()
         self.messages: list = []
-        self.status = SessionStatus(link=self.cfg.robot.link)
+        self.status = SessionStatus(
+            link=self.cfg.robot.link,
+            reasoning_effort=self.cfg.llm.reasoning_effort,
+        )
         self._lock = asyncio.Lock()
         self._started = False
         self._confirm = ConfirmBroker(self.emit, timeout_s=self.cfg.tools.confirm.timeout_s)
         self.robot = None
         self.ctx: ToolContext | None = None
         self.graph = None
+        self._tools = None
         self._frame_cache: tuple[float, bytes | None] = (0.0, None)
 
     # ---------------- 生命周期 ----------------
@@ -108,6 +114,7 @@ class Session:
             confirm=self._confirm,
         )
         tools = make_tools(self.ctx)
+        self._tools = tools
         self.graph = build_graph(self.ctx, handle.chat, tools, self.cfg)
         self.status.update(
             ready=True,
@@ -115,8 +122,38 @@ class Session:
             provider=handle.meta.provider,
             supports_vision=handle.meta.supports_vision,
             notes=handle.meta.notes,
+            reasoning_effort=self.cfg.llm.reasoning_effort,
         )
         self._started = True
+        await self.emit(Event.status(**self.status.to_dict()))
+
+    async def set_reasoning_effort(self, level: str) -> None:
+        """运行时切换推理强度（low / medium / high）。
+
+        变更会重建 LLM 和 graph（都是无状态的）；正在执行的回合结束后才能切换。
+        """
+        if level not in ("low", "medium", "high"):
+            raise ValueError(f"推理强度只能是 low / medium / high，收到 {level!r}")
+        if not self._started or self.ctx is None or self._tools is None:
+            raise RuntimeError("会话尚未启动")
+        if self._lock.locked():
+            raise RuntimeError("正在执行中，等本轮结束或急停后再切换")
+        old = self.cfg.llm.reasoning_effort
+        self.cfg.llm.reasoning_effort = level  # type: ignore[assignment]
+        try:
+            handle = create_llm(self.cfg.llm)
+            graph = build_graph(self.ctx, handle.chat, self._tools, self.cfg)
+        except Exception:
+            self.cfg.llm.reasoning_effort = old
+            raise
+        self.graph = graph
+        self.status.update(
+            reasoning_effort=level,
+            model=handle.meta.model,
+            provider=handle.meta.provider,
+            supports_vision=handle.meta.supports_vision,
+            notes=handle.meta.notes,
+        )
         await self.emit(Event.status(**self.status.to_dict()))
 
     async def close(self) -> None:
@@ -202,7 +239,17 @@ class Session:
             imgs.append(snap.lidar_jpeg)
         if not imgs:
             return text
-        parts: list[dict] = [{"type": "text", "text": text or "（请根据画面判断该怎么做）"}]
+        note = ""
+        if snap.image_jpeg:
+            cam = (snap.extra or {}).get("camera") or {}
+            if cam.get("undistorted"):
+                fov = cam.get("fov_x_deg")
+                note = f"（附前视相机画面：已去畸变，水平视场 {fov:.0f}°，中心=正前方）" if fov else "（附前视相机画面：已去畸变）"
+            else:
+                note = "（附前视相机画面）"
+        if self.cfg.vision.include_lidar and snap.lidar_jpeg:
+            note += "（另附雷达俯视图）"
+        parts: list[dict] = [{"type": "text", "text": (text or "（请根据画面判断该怎么做）") + note}]
         for b in imgs:
             parts.append(
                 {

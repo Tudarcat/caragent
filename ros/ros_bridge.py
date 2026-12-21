@@ -37,7 +37,7 @@ class Bridge:
         from nav_msgs.msg import Odometry
         from rclpy.node import Node
         from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-        from sensor_msgs.msg import CompressedImage, Image, LaserScan
+        from sensor_msgs.msg import CameraInfo, CompressedImage, Image, LaserScan
 
         self.rclpy = rclpy
         self.Node = Node
@@ -55,6 +55,8 @@ class Bridge:
         self.sub.setsockopt(self.zmq.SUBSCRIBE, b"act")
         self.sub.setsockopt(self.zmq.CONFLATE, 1)
 
+        self.camera: dict | None = None
+        self.camera_t = 0.0
         self.img_bytes: bytes | None = None
         self.img_t = 0.0
         self.scan: dict | None = None
@@ -79,6 +81,11 @@ class Bridge:
         else:
             node.create_subscription(Image, args.image_topic, self._on_image, qos)
         node.create_subscription(LaserScan, args.scan_topic, self._on_scan, qos)
+        # CameraInfo 由 usb_cam 以 RELIABLE 发布；用相同 QoS，否则收不到
+        from rclpy.qos import ReliabilityPolicy as _Rel
+
+        cam_qos = QoSProfile(depth=1, reliability=_Rel.RELIABLE, history=HistoryPolicy.KEEP_LAST)
+        node.create_subscription(CameraInfo, args.camera_info_topic, self._on_camera_info, cam_qos)
         node.create_subscription(Odometry, args.odom_topic, self._on_odom, 10)
         node.create_subscription(Twist, args.cmd_topic, self._on_cmd, 10)
 
@@ -91,6 +98,25 @@ class Bridge:
         )
 
     # ---- ROS 回调 -------------------------------------------------
+    def _on_camera_info(self, msg) -> None:  # noqa: ANN001
+        first = self.camera is None
+        self.camera = {
+            "width": int(msg.width),
+            "height": int(msg.height),
+            "distortion_model": str(msg.distortion_model),
+            "K": [float(x) for x in msg.k],
+            "D": [float(x) for x in msg.d],
+            "R": [float(x) for x in msg.r],
+            "P": [float(x) for x in msg.p],
+            "frame_id": str(msg.header.frame_id),
+        }
+        self.camera_t = time.time()
+        if first:
+            self.node.get_logger().info(
+                f"camera_info: {msg.width}x{msg.height} {msg.distortion_model} "
+                f"fx={msg.k[0]:.1f} fy={msg.k[4]:.1f}"
+            )
+
     def _on_compressed(self, msg) -> None:  # noqa: ANN001
         self.img_bytes = bytes(msg.data)
         self.img_t = time.time()
@@ -185,6 +211,7 @@ class Bridge:
             "t": now,
             "image_jpeg": self.img_bytes,
             "scan": self.scan,
+            "camera": self.camera,
             "v": self.v,
             "w": self.w,
             "pose": {
@@ -260,6 +287,7 @@ def main() -> int:
     ap.add_argument("--image-topic", default="/image_raw/compressed")
     ap.add_argument("--compressed", action="store_true", default=None)
     ap.add_argument("--scan-topic", default="/scan")
+    ap.add_argument("--camera-info-topic", default="/camera_info")
     ap.add_argument("--odom-topic", default="/odom")
     ap.add_argument("--cmd-topic", default="/cmd_vel")
     ap.add_argument("--out-topic", default="/cmd_vel_raw")

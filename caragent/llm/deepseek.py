@@ -12,8 +12,65 @@
 
 from __future__ import annotations
 
+from langchain_openai import ChatOpenAI
+
 from .base import LLMHandle, LLMMeta
 from .openai_compatible import OpenAICompatibleProvider
+
+
+class DeepSeekChatOpenAI(ChatOpenAI):
+    """ChatOpenAI 的 DeepSeek 适配：把非标准的 `reasoning_content` 保留下来。
+
+    langchain-openai 的通用实现明确不解析 `reasoning_content`（仅 OpenAI 官方字段），
+    但 DeepSeek 的思考模式要求：
+      1. 我们要把它显示在界面的"推理过程"里；
+      2. 带 tool_calls 的 assistant 消息回传时必须带上 reasoning_content，
+         否则 API 可能 400（The reasoning_content in the thinking mode must be passed back）。
+    """
+
+    def _create_chat_result(self, response, generation_info=None):  # noqa: ANN001
+        result = super()._create_chat_result(response, generation_info)
+        try:
+            if isinstance(response, dict):
+                choices = response.get("choices") or []
+                msg = choices[0].get("message") if choices else None
+            else:
+                choices = getattr(response, "choices", None) or []
+                msg = getattr(choices[0], "message", None) if choices else None
+            rc = msg.get("reasoning_content") if isinstance(msg, dict) else getattr(msg, "reasoning_content", None)
+            if rc and result.generations:
+                result.generations[0].message.additional_kwargs["reasoning_content"] = str(rc)
+        except Exception:  # noqa: BLE001
+            pass
+        return result
+
+    def _convert_chunk_to_generation_chunk(self, chunk, default_chunk_class, base_generation_info):  # noqa: ANN001
+        gen = super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
+        if gen is not None:
+            try:
+                choices = chunk.get("choices") or chunk.get("chunk", {}).get("choices") or []
+                if choices:
+                    delta = choices[0].get("delta") or {}
+                    rc = delta.get("reasoning_content")
+                    if rc:
+                        gen.message.additional_kwargs["reasoning_content"] = str(rc)
+            except Exception:  # noqa: BLE001
+                pass
+        return gen
+
+    def _get_request_payload(self, input_, *, stop=None, **kwargs):  # noqa: ANN001
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        try:
+            messages = self._convert_input(input_).to_messages()
+            api_msgs = payload.get("messages")
+            if isinstance(api_msgs, list) and len(api_msgs) == len(messages):
+                for m, am in zip(messages, api_msgs):
+                    rc = (getattr(m, "additional_kwargs", None) or {}).get("reasoning_content")
+                    if rc and isinstance(am, dict):
+                        am["reasoning_content"] = rc
+        except Exception:  # noqa: BLE001
+            pass
+        return payload
 
 
 class DeepSeekProvider(OpenAICompatibleProvider):
@@ -21,6 +78,8 @@ class DeepSeekProvider(OpenAICompatibleProvider):
 
     # 名字里带这些 tag 的模型支持图片输入
     vision_models = ("flash", "vision", "vl")
+    # DeepSeek 返回非标准的 reasoning_content，用专门的 ChatOpenAI 子类保留它
+    chat_model_cls = DeepSeekChatOpenAI
 
     def build(self) -> LLMHandle:
         handle = super().build()

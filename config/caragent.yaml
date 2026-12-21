@@ -15,12 +15,15 @@ llm:
   timeout_s: 120
   # 一轮对话里最多几次"模型 -> 工具 -> 模型"往返，防止死循环
   max_rounds: 12
+  # 推理强度：low / medium / high（默认 low；界面右上角可切换）
+  reasoning_effort: low
 
 # ── ROS 侧参数：桥接（ros/ros_bridge.py）和整形器（ros/cmd_shaper.py）都读这里 ──
 ros:
   domain_id: 42           # 小车是 Humble/域 42；本机 Jazzy 在域 0，绝不能混
   image: /image_raw/compressed
   image_is_compressed: true
+  camera_info: /camera_info
   lidar: /scan
   odom: /odom
   cmd_raw: /cmd_vel_raw   # 桥接输出（= agent 的"意图"）
@@ -102,11 +105,16 @@ tools:
 vision:
   # 用户每次发言时，自动附上一张当前视角的图（让模型一开始就"看见"）
   attach_on_user_turn: true
-  # 是否同时附上雷达极坐标图（第二张图，能看出左右空间）
+  # 是否同时附上雷达俯视图（第二张图，能看出左右空间）
   include_lidar: false
   # 雷达图风格：bev=俯视散点（车在中心、上=前，带 30° 刻度与安全圈）/ strip=旧的极坐标条带
   lidar_style: bev
   lidar_range_m: 6.0
+  # 前视相机去畸变（读 /camera_info 的 K/D；bridge 会实时转发）
+  undistort: true
+  undistort_alpha: 0.0
+  # 后备标定文件（/camera_info 没收到时用）
+  camera_config: config/camera.yaml
   jpeg_quality: 80
   max_side: 1024
 

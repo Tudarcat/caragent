@@ -156,3 +156,25 @@ def test_history_keeps_tool_text(client):
 def test_confirm_endpoint_unknown_id_returns_false(client):
     r = client.post("/api/confirm", json={"request_id": "nope", "approved": True})
     assert r.status_code == 200 and r.json()["ok"] is False
+
+
+def test_reasoning_effort_switch(client):
+    d = client.get("/api/status").json()
+    assert d["reasoning_effort"] == "low"
+
+    r = client.post("/api/reasoning", json={"level": "high"})
+    assert r.status_code == 200, r.text
+    assert r.json()["reasoning_effort"] == "high"
+    assert client.get("/api/status").json()["reasoning_effort"] == "high"
+
+    # 非法值给可读错误
+    r = client.post("/api/reasoning", json={"level": "ultra"})
+    assert r.status_code == 400
+    assert "low" in r.text
+
+
+def test_status_exposes_thresholds_for_frontend(client):
+    """前端的阈值/限幅来自后端配置，不在 JS 里写死。"""
+    cfg = client.get("/api/status").json()["config"]
+    assert "stop_front_m" in cfg and "slow_front_m" in cfg
+    assert cfg["stop_front_m"] > 0

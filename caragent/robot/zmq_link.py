@@ -24,6 +24,7 @@ import time
 import numpy as np
 
 from .base import _jpeg_rgb, RobotLink, RobotSnapshot, clamp, jpeg_from_bgr, now
+from .camera import Undistorter
 from .lidar_render import render_bev, render_polar
 
 log = logging.getLogger(__name__)
@@ -40,11 +41,18 @@ class ZMQLink(RobotLink):
         self._obs_sock = None
         self._act_sock = None
         self._task: asyncio.Task | None = None
-        # 雷达图风格与量程（bev 需要知道安全圈半径，才能把 0.35/0.8 m 画出来）
+        # 雷达图风格与量程（bev 需要知道安全圈半径；create_link 会用工具配置覆盖）
         self.lidar_style = "bev"
         self.lidar_range_m = 6.0
-        self.stop_m = 0.35
-        self.slow_m = 0.8
+        self.stop_m = 0.2
+        self.slow_m = 0.6
+        # 前视相机去畸变（配置/ create_link 会覆盖）
+        self.undistort = True
+        self.undistort_alpha = 0.0
+        self.jpeg_quality = 82
+        self.camera_file: str | None = None
+        self._undistorter = Undistorter(alpha=self.undistort_alpha, enabled=self.undistort)
+        self._cam_file_tried = False
         self._latest: dict | None = None
         self._latest_at = 0.0
         self._seq = 0
@@ -175,6 +183,16 @@ class ZMQLink(RobotLink):
                     render_polar(r_arr, a_min, a_inc), quality=80
                 )
 
+        # 前视相机：去畸变（标定来自桥接转发的 /camera_info，否则读后备文件）
+        raw_img = d.get("image_jpeg")
+        cam_raw = d.get("camera")
+        if cam_raw:
+            self._undistorter.configure(cam_raw, source="camera_info")
+        elif self.camera_file and not self._undistorter.has_calibration and not self._cam_file_tried:
+            self._cam_file_tried = True
+            self._undistorter.load_file(self.camera_file)
+        img_out, cam_meta = self._undistorter.apply(raw_img, quality=self.jpeg_quality)
+
         # clearance 在 obs["pose"] 里（不是顶层）
         snap = RobotSnapshot(
             t=now(),
@@ -187,7 +205,7 @@ class ZMQLink(RobotLink):
             left_m=_clr("left"),
             right_m=_clr("right"),
             rear_m=_clr("rear"),
-            image_jpeg=d.get("image_jpeg"),
+            image_jpeg=img_out,
             lidar_jpeg=lidar_jpeg,
             stale=stale,
             extra={
@@ -195,6 +213,7 @@ class ZMQLink(RobotLink):
                 "age_s": round(age, 3),
                 "rx_packets": self._rx,
                 "clearance": clr,
+                "camera": cam_meta,
             },
         )
         return snap

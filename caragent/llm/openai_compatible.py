@@ -50,6 +50,8 @@ class OpenAICompatibleProvider(BaseLLMProvider):
     name = "openai_compatible"
     # 子类覆盖：判断某个模型名是否支持图片输入
     vision_models: tuple[str, ...] = ()
+    # 子类可替换成自己的 ChatOpenAI 子类（例如 DeepSeek 要保留 reasoning_content）
+    chat_model_cls = ChatOpenAI
 
     def supports_vision(self, model: str) -> bool:
         if self.cfg.vision_override is not None:
@@ -67,7 +69,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                 f"  3) 写进项目根的 .env（已 gitignore）"
             )
 
-        chat = ChatOpenAI(
+        kwargs = dict(
             model=self.cfg.model,
             api_key=key,  # type: ignore[arg-type]
             base_url=self.cfg.base_url,
@@ -77,6 +79,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             max_retries=1,
             streaming=True,
         )
+        # 推理强度：low / medium / high。None 时不传（某些兼容端点不认识这个字段）。
+        effort = getattr(self.cfg, "reasoning_effort", None)
+        if effort:
+            kwargs["reasoning_effort"] = effort
+        chat = self.chat_model_cls(**kwargs)
         meta = self._meta(
             supports_vision=self.supports_vision(self.cfg.model),
             vision_in_tool_message=self.supports_vision(self.cfg.model),

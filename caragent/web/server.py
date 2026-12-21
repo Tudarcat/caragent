@@ -47,6 +47,10 @@ class AnswerIn(BaseModel):
     answer: str = Field(default="", max_length=2000)
 
 
+class ReasoningIn(BaseModel):
+    level: str
+
+
 def create_app(session: Session | None = None) -> FastAPI:
     cfg = load_config()
     state: dict = {"session": session, "startup_error": None}
@@ -75,6 +79,20 @@ def create_app(session: Session | None = None) -> FastAPI:
             raise HTTPException(503, "会话尚未初始化")
         return s
 
+    def frontend_config(si) -> dict:
+        """前端需要的运行参数（阈值由后端配置决定，前端不写死）。"""
+        c = si.cfg
+        return {
+            "robot_link": c.robot.link,
+            "linear_max": c.robot.linear_max,
+            "angular_max": c.robot.angular_max,
+            "confirm_enabled": c.tools.confirm.enabled,
+            "stop_front_m": c.tools.drive.stop_front_m,
+            "stop_rear_m": c.tools.drive.stop_rear_m,
+            "slow_front_m": c.tools.drive.slow_front_m,
+            "slow_speed_mps": c.tools.drive.slow_speed_mps,
+        }
+
     # ---------------- 页面 ----------------
     @app.get("/")
     async def index():
@@ -90,6 +108,7 @@ def create_app(session: Session | None = None) -> FastAPI:
                 "snapshot": await si.snapshot_dict(),
                 "history": si.history(),
                 "pending": si.pending_info(),
+                "config": frontend_config(si),
             }
             # 注意 </script> 转义：history 里可能有用户输入的任意文本
             payload = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
@@ -111,13 +130,22 @@ def create_app(session: Session | None = None) -> FastAPI:
         d["startup_error"] = state.get("startup_error")
         d["snapshot"] = await s.snapshot_dict()
         d["pending"] = s.pending_info()
-        d["config"] = {
-            "robot_link": cfg.robot.link,
-            "linear_max": cfg.robot.linear_max,
-            "angular_max": cfg.robot.angular_max,
-            "confirm_enabled": cfg.tools.confirm.enabled,
-        }
+        d["config"] = frontend_config(s)
         return d
+
+    @app.post("/api/reasoning")
+    async def api_reasoning(body: ReasoningIn):
+        """切换大模型推理强度：low / medium / high。"""
+        s = sess()
+        if s.status.busy:
+            raise HTTPException(409, "正在执行中，等本轮结束或急停后再切换")
+        try:
+            await s.set_reasoning_effort(body.level)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True, "reasoning_effort": s.status.reasoning_effort}
 
     # ---------------- 对话 ----------------
     @app.post("/api/chat")

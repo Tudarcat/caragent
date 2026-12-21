@@ -10,7 +10,7 @@ LLM 可插拔（当前 DeepSeek，换厂商只加一个文件）。整个项目*
 
 ![确认弹窗](docs/screenshot-confirm.png)
 
-*真车运行（`--zmq`）：实时画面 + 遥测 + 活动轨迹，轨迹里 `car_drive` 的 2.84s 是真走完 0.13 m 用的时间。*
+*真车运行（`--zmq`）：相机已去畸变（HUD 显示"已校正 · FOV 87°"），顶栏可切推理强度，活动轨迹记录每次工具调用。*
 
 ![真车运行](docs/screenshot-real.png)
 
@@ -62,6 +62,7 @@ export PY=/path/to/your/venv/bin/python      # 方式一：环境变量
 | `scripts/run_bridge.sh` | 单独起 ROS⇄ZMQ 桥接（`ros/ros_bridge.py`） |
 | `scripts/run_shaper.sh` | 单独起限幅/雷达急停/看门狗（`ros/cmd_shaper.py`） |
 | `scripts/install_deps.sh` | 容器里装 numpy / pyzmq |
+| `scripts/camera_calib.sh` | 读 `/camera_info`（内参+畸变）写成 `config/camera.yaml` |
 | `tools/status.py` | `curl -s localhost:8850/api/status \| python3 tools/status.py` |
 
 日志都在 `~/.cache/caragent/`（`bridge.log` / `shaper.log` / `agent.log`）。
@@ -73,16 +74,19 @@ caragent/
 ├── caragent/             Python 包（agent 本体）
 │   ├── agent/            LangGraph 状态机 + 系统提示词
 │   ├── tools/            8 个车控工具（闭环伺服、安全闸门、确认）
-│   ├── robot/            连接层：fake 仿真 / zmq 真车 + 雷达渲染
+│   ├── robot/            连接层：fake 仿真 / zmq 真车 + 雷达渲染 + 相机去畸变
 │   ├── llm/              provider 抽象（deepseek / openai_compatible / fake）
 │   └── web/              FastAPI + 前端（static/）
 ├── ros/
-│   ├── ros_bridge.py     ROS2 ⇄ ZMQ（容器内跑，rclpy）
+│   ├── ros_bridge.py     ROS2 ⇄ ZMQ（容器内跑，rclpy；转发 image/scan/odom/camera_info）
+│   ├── camera_info_dump.py 读取 /camera_info 写 config/camera.yaml
 │   └── cmd_shaper.py     限幅 + 加速度 + 前后雷达急停 + 看门狗
 ├── scripts/              car.sh / up.sh / down.sh / run_*.sh / _ros.sh
 ├── tools/                status.py、robot_cleanup.sh
-├── config/caragent.yaml  唯一配置源（话题、端口、限幅、阈值、伺服参数）
-└── tests/                63 个测试，不联网不花钱不需要车
+├── config/
+│   ├── caragent.yaml     唯一配置源（话题、端口、限幅、阈值、伺服参数、推理强度）
+│   └── camera.yaml       相机标定（由 /camera_info 读出；实时读取失败时兜底）
+└── tests/                77 个测试，不联网不花钱不需要车
 ```
 
 > `ros/` 与 `scripts/` 里的连接/桥接逻辑为本项目自包含实现，只保留 agent 真正用到的部分；
@@ -143,8 +147,8 @@ caragent/llm/        provider 抽象 + 注册表
 
 | 工具 | 语义 | 关键参数 | 需要确认 |
 |---|---|---|---|
-| `car_state` | 读车况（四向净空 + 位姿 + 速度，无图） | — | 否 |
-| `car_look` | 要画面 | `what`: front/lidar/both | 否 |
+| `car_state` | 读车况（四向净空 + 位姿 + 速度 + 数据年龄，无图） | — | 否 |
+| `car_look` | 要画面（相机已去畸变；结果附 FOV 与四向净空） | `what`: front/lidar/both | 否 |
 | `car_move` | **开环**：速度×时长（纯直行/纯转向内部转闭环） | `linear_mps`, `angular_rps`, `duration_s` | 超阈值 |
 | `car_drive` | **闭环**：走指定距离（odom 反馈 + 净空守卫） | `distance_m`(±), `linear_mps` | 超阈值 |
 | `car_turn` | **闭环**：转指定角度 | `angle_deg`(±), `angular_rps` | 超阈值 |
@@ -162,6 +166,52 @@ caragent/llm/        provider 抽象 + 注册表
 
 再加一层**整形器**（`ros/cmd_shaper.py`）：限幅、限加速度、**前后雷达急停**、看门狗。
 它是独立进程，agent 挂了也不会让车一直跑。
+
+### 相机标定与去畸变（"眼睛"）
+
+`/camera_info`（usb_cam 发布）实测：
+
+| 项 | 值 |
+|---|---|
+| 分辨率 | 640 × 480 |
+| 模型 | `plumb_bob` |
+| 内参 K | fx=438.783, fy=437.303, cx=305.593, cy=243.738 |
+| 畸变 D | `-0.361976, 0.110510, 0.001014, 0.000505, 0` |
+
+这组 D 的桶形畸变很明显（画面里的直线向边缘弯曲）。处理链：
+
+```
+ros/ros_bridge.py 订阅 /camera_info
+   └─ obs["camera"] = {K, D, R, P, width, height, distortion_model}
+        └─ caragent/robot/camera.py（Undistorter）
+              ├─ getOptimalNewCameraMatrix(K, D, (w,h), alpha=0)
+              ├─ initUndistortRectifyMap / cv2.remap
+              └─ 图像尺寸不变，JPEG 重编码（质量沿用 vision.jpeg_quality）
+```
+
+* **alpha=0**：不留黑边；整流后水平/垂直视场约 **87.4° × 64.2°**（比原始略大）。
+* 优先用实时 `/camera_info`；没收到时退回 `config/camera.yaml`（`scripts/camera_calib.sh` 生成）。
+* 处理失败（坏 JPEG / 尺寸不匹配 / 无 OpenCV）时**原图透传**，并标 `undistorted=false`，
+  不让视觉处理把链路搞断。
+* UI 的 HUD 顶部显示 `已校正 · FOV 87°`；`car_look` 的标签也带同样的信息。
+
+![相机去畸变对比](docs/camera-undistort.png)
+
+*左：原始图像（直线在边缘弯曲）；右：alpha=0 去畸变后（尺寸不变，FOV 87.4°×64.2°）。*
+
+### 眼睛工具审查：补上的数据
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| 用户每轮自动附图 | 只有图片，没有说明 | 文本附带"已去畸变，水平视场 87°，中心=正前方" |
+| `car_look` 返回 | 只说"前方净空" | 四向净空 + 相机 FOV/是否去畸变 + `age_s` |
+| `car_state` 摘要 | 只报前/后净空 | 前/后/左/右四向 + `age_s`（detail 含 camera 元信息） |
+| `car_look`/`car_state` 的 detail | `camera` 缺省 | 带 `camera`（`fov_x_deg`/`fov_y_deg`/`undistorted`/`source`） |
+| 工具 schema | 还写着 0.35/0.8、"三向" | 同步为实际值 0.2/0.6、"四向"（由配置生成） |
+| 默认速度/转角 | 0.12 / 0.45（与实现不一致） | 0.35 / 1.00 |
+
+> 局限：去畸变只消除镜头畸变，**单目相机仍没有深度**。距离判断必须以雷达净空和
+> `car_state` 的米数为准；提示词里明确写了"不要从画面目测距离"。
 
 ### 净空怎么算
 
@@ -252,7 +302,7 @@ caragent/llm/        provider 抽象 + 注册表
 ![旧：极坐标条带](docs/lidar-old-strip.png)
 
 现在是俯视散点：车在正中、尖朝上=车头，1 m 同心圆，0/90/180/270 四条主射线 +
-外圈每 30° 刻度，红圈 0.35 m 禁行线、琥珀圈 0.8 m 慢速线。
+外圈每 30° 刻度，红圈 0.20 m 禁行线、琥珀圈 0.60 m 慢速线。
 
 ![新：俯视散点](docs/lidar-bev-stats.png)
 
@@ -290,6 +340,32 @@ class QwenProvider(OpenAICompatibleProvider):
 
 再在 `registry.py` 里 `register(QwenProvider)`，改 yaml 的 `provider: qwen` 即可。
 
+### 推理强度开关
+
+`llm.reasoning_effort` 支持 `low / medium / high`，**默认 `low`**（`None` 表示不向 API 传这个字段）。
+界面顶栏有「推理」下拉框，选择后：
+
+```
+POST /api/reasoning {"level": "low|medium|high"}
+  └─ Session.set_reasoning_effort()
+       ├─ 拒绝：正在执行中 → 409
+       ├─ 用新参数重建 LLM（ChatOpenAI(reasoning_effort=...)）
+       ├─ 重建无状态 graph（tools/ctx 不变）
+       └─ 广播 status 事件，前端立刻显示
+
+```
+
+* 切换只影响**下一轮**，当前这一轮不会被中途改掉。
+* DeepSeek 实测接受 `reasoning_effort=low/medium/high`，返回里带 `reasoning_content` 与
+  `usage.completion_tokens_details.reasoning_tokens`；值越高思考 token 越多。
+* `langchain-openai` 默认**不解析** `reasoning_content`（那是 DeepSeek 的非标准字段），
+  且不会在带 tool_calls 的 assistant 消息里回传它。所以项目写了
+  `DeepSeekChatOpenAI(ChatOpenAI)`：
+  * 流式/非流式都提取 `reasoning_content` → `additional_kwargs` → 现有"推理过程"面板可见；
+  * 发请求时把它放回对应 assistant 消息，避免工具调用第二轮被 API 400。
+* 其他 OpenAI 兼容端点如果**不接受**这个字段，把 `reasoning_effort` 设为 `null` 即可
+  （`openai_compatible.py` 只在非空时传）。
+
 ### DeepSeek 实测要点
 
 * 当前多模态模型名 `deepseek-flash`（旧名 `deepseek-v4-flash-vision-exp` 仍兼容）。
@@ -320,7 +396,7 @@ class QwenProvider(OpenAICompatibleProvider):
         └─ 点拒绝/超时 → 不执行，把原因回给模型（模型会改保守方案）
 ```
 
-实测：模型请求 0.28 m/s（阈值 0.20）→ 弹确认 → 60 s 无人响应自动拒绝 →
+实测（阈值还是 0.20 时）：模型请求 0.28 m/s → 弹确认 → 60 s 无人响应自动拒绝 →
 **模型自己降到 0.18 m/s 完成**，没有死磕重试。
 
 不用 LangGraph 的 `interrupt()`：单用户 + 长连接，`asyncio.Event` 够用，刷新页面也能继续确认。
@@ -416,7 +492,7 @@ SSE 是长连接，uvicorn 优雅退出会一直等它断。现在收到 SIGTERM
 ## 测试
 
 ```bash
-python3 -m pytest tests/ -q      # 63 个用例，不联网、不花钱、不需要车
+python3 -m pytest tests/ -q      # 77 个用例，不联网、不花钱、不需要车
 ```
 
 | 文件 | 覆盖 |
@@ -426,6 +502,8 @@ python3 -m pytest tests/ -q      # 63 个用例，不联网、不花钱、不需
 | `test_graph.py` | 工具循环、事件顺序、**单轮轮数按本轮计**、未知工具/非法参数纠错、急停阻断 |
 | `test_web.py` | 全部 HTTP 接口、SSE 首帧带车况、晚连接者不收旧事件、历史回放 |
 | `test_frontend_contract.py` | JS 引用的 DOM id 都存在、接口都存在、事件都有处理分支、高亮目标存在 |
+| `test_camera.py` | 相机标定读取、FOV 计算、去畸变尺寸/元信息、禁用/坏图兜底 |
+| `test_zmq_link.py` | obs→快照：四向净空、camera_info 去畸变、后备标定文件、关闭去畸变 |
 
 仿真底盘可以调成真车那样"肉"来复现问题：
 `config.robot.fake.dead_s`（死区秒）、`tau_s`（一阶响应时间常数）。
