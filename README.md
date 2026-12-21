@@ -148,7 +148,7 @@ caragent/llm/        provider 抽象 + 注册表
 | 工具 | 语义 | 关键参数 | 需要确认 |
 |---|---|---|---|
 | `car_state` | 读车况（四向净空 + 位姿 + 速度 + 数据年龄，无图） | — | 否 |
-| `car_look` | 要画面（相机已去畸变；结果附 FOV 与四向净空） | `what`: front/lidar/both | 否 |
+| `car_look` | 要画面（相机已去畸变；结果附 FOV 与四向净空） | `what`: front/lidar/**both（默认）** | 否 |
 | `car_move` | **开环**：速度×时长（纯直行/纯转向内部转闭环） | `linear_mps`, `angular_rps`, `duration_s` | 超阈值 |
 | `car_drive` | **闭环**：走指定距离（odom 反馈 + 净空守卫） | `distance_m`(±), `linear_mps` | 超阈值 |
 | `car_turn` | **闭环**：转指定角度 | `angle_deg`(±), `angular_rps` | 超阈值 |
@@ -450,6 +450,9 @@ POST /api/reasoning {"level": "low|medium|high"}
 ---
 
 ## 真车实测踩过的坑
+
+> 最近一次"车况断开"事故（usb_cam MJPEG 内存泄漏 OOM）的完整复盘见
+> [`docs/fix-report-2026-12-21.md`](docs/fix-report-2026-12-21.md)。
 
 ### 1. 图像必须用 CycloneDDS
 

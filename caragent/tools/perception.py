@@ -54,8 +54,8 @@ class PerceptionTools:
         )
         return ToolResult(True, summary, d, reason="ok")
 
-    async def car_look(self, what: str = "front", reason: str = "") -> ToolResult:
-        """看一眼画面（front=相机 / lidar=雷达俯视图 / both=两张）。"""
+    async def car_look(self, what: str = "both", reason: str = "") -> ToolResult:
+        """看一眼画面（front=相机 / lidar=雷达俯视图 / both=两张，默认 both）。"""
         snap = await self.ctx.robot.snapshot()
         if snap.stale:
             return ToolResult(

@@ -165,6 +165,9 @@ async def test_car_state_has_clearance(tools):
 
 
 async def test_car_look_attaches_image(tools):
+    # 不传 what 时默认 both（相机 + 雷达两张）
+    default = await tools["car_look"].ainvoke({})
+    assert default.ok and len(default.images) == 2
     r = await tools["car_look"].ainvoke({"what": "front"})
     assert r.ok and len(r.images) == 1
     assert r.images[0][:2] == b"\xff\xd8"  # JPEG SOI

@@ -136,13 +136,14 @@ def _look_args(stop_m: float = 0.2, slow_m: float = 0.6) -> type[BaseModel]:
         what=(
             Literal["front", "lidar", "both"],
             Field(
-                "front",
+                "both",
                 description=(
-                    "看什么：front=相机前视（已做去畸变，返回文本会给出水平/垂直视场角）；"
-                    f"lidar=雷达俯视图（车在中心、上=前、左=左，同心圆每 1 m，"
+                    "看什么（默认 both=相机+雷达两张）："
+                    "front=只要相机前视（已去畸变，返回文本给出水平/垂直视场角）；"
+                    f"lidar=只要雷达俯视图（车在中心、上=前、左=左，同心圆每 1 m，"
                     f"红圈 {stop_m:g} m 禁行线、琥珀圈 {slow_m:g} m 慢速线，"
-                    "左下角直接用文字标了 F/L/R/B 四向净空米数——读数优先看那行字）；"
-                    "both=两张都要（token 更贵，只在需要判断空间时用）。"
+                    "左下角用文字标了 F/L/R/B 四向净空米数）；"
+                    "both=两张都要（默认，信息最全）。"
                 ),
             ),
         ),
