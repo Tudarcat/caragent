@@ -201,6 +201,7 @@ class FakeLink(RobotLink):
                 path_front_m=front,
                 path_rear_m=rear,
                 path_half_width_m=float(getattr(self.cfg, "path_half_width_m", 0.22)),
+                scan={"ranges": ranges, "angle_min": ang_min, "angle_increment": inc},
                 image_jpeg=jpeg_from_bgr(img, quality=80),
                 lidar_jpeg=jpeg_from_bgr(
                     render_polar(ranges, ang_min, inc), quality=80

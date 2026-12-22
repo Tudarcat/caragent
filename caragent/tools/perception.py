@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 
+from ..robot.fusion import lookup_transform, render_fusion
 from .content import ToolResult
 from .context import ToolContext
 
@@ -91,8 +92,33 @@ class PerceptionTools:
         )
         return ToolResult(True, summary, d, reason="ok")
 
+    def _fused_image(self, snap):
+        """相机+雷达融合图（相机图 + 激光点 + 车体宽度地面线）。不可用时返回 None。"""
+        if not snap.image_jpeg or not snap.scan or snap.camera_calib is None or not snap.tf_static:
+            return None
+        try:
+            T_l = lookup_transform(snap.tf_static, "base_footprint", "laser")
+            cam_frame = getattr(snap.camera_calib, "frame_id", "") or "camera"
+            try:
+                T_c = lookup_transform(snap.tf_static, "base_footprint", cam_frame)
+            except LookupError:
+                T_c = lookup_transform(snap.tf_static, "base_footprint", "camera_link")
+            half = float(getattr(self.ctx.robot_cfg, "body_width_m", 0.35)) / 2.0
+            return render_fusion(
+                snap.image_jpeg,
+                snap.scan,
+                snap.camera_calib,
+                T_l,
+                T_c,
+                input_undistorted=True,
+                max_range=float(getattr(self.ctx.vision_cfg, "lidar_range_m", 6.0)),
+                body_half_width_m=half,
+            )
+        except Exception:  # noqa: BLE001
+            return None
+
     async def car_look(self, what: str = "both", reason: str = "") -> ToolResult:
-        """看一眼画面（front=相机 / lidar=雷达俯视图 / both=两张，默认 both）。"""
+        """看一眼画面（front=相机 / lidar=雷达俯视图 / both=相机+雷达+融合图，默认 both）。"""
         snap = await self.ctx.robot.snapshot()
         if snap.stale:
             return ToolResult(
@@ -120,6 +146,13 @@ class PerceptionTools:
         if want in ("lidar", "both", "scan") and snap.lidar_jpeg:
             images.append(snap.lidar_jpeg)
             tags.append("雷达俯视图（车在中心、上=前、左=左；左下角标了 F/L/R/B 四向米数）")
+        fused_stats = None
+        if want == "both":
+            fused = self._fused_image(snap)
+            if fused is not None:
+                fused_jpeg, fused_stats = fused
+                images.append(fused_jpeg)
+                tags.append("相机-雷达融合图（激光点按距离着色；绿色两条线=车体宽度在地面的边界）")
 
         if not images:
             return ToolResult(
@@ -133,6 +166,8 @@ class PerceptionTools:
             missing.append("相机")
         if want in ("lidar", "both", "scan") and not snap.lidar_jpeg:
             missing.append("雷达")
+        if want == "both" and fused_stats is None:
+            missing.append("融合图")
 
         clr_txt = _clearance_text(snap)
         desc = snap.describe()
@@ -149,6 +184,7 @@ class PerceptionTools:
             "path": desc.get("path"),
             "sectors": snap.sectors,
             "camera": cam,
+            "fusion": fused_stats,
             "age_s": (snap.extra or {}).get("age_s"),
             "reason": reason,
         }

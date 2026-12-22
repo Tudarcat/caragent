@@ -88,7 +88,7 @@ caragent/
 ├── config/
 │   ├── caragent.yaml     唯一配置源（话题、端口、限幅、阈值、伺服参数、推理强度）
 │   └── camera.yaml       相机标定（由 /camera_info 读出；实时读取失败时兜底）
-└── tests/                90 个测试，不联网不花钱不需要车
+└── tests/                91 个测试，不联网不花钱不需要车
 ```
 
 > `ros/` 与 `scripts/` 里的连接/桥接逻辑为本项目自包含实现，只保留 agent 真正用到的部分；
@@ -150,7 +150,7 @@ caragent/llm/        provider 抽象 + 注册表
 | 工具 | 语义 | 关键参数 | 需要确认 |
 |---|---|---|---|
 | `car_state` | 读车况（四向净空 + 位姿 + 速度 + 数据年龄，无图） | — | 否 |
-| `car_look` | 要画面（相机已去畸变；结果附 FOV 与四向净空） | `what`: front/lidar/**both（默认）** | 否 |
+| `car_look` | 要画面（front=相机 / lidar=雷达 / **both（默认）=相机+雷达+融合图**） | `what`: front/lidar/both | 否 |
 | `car_move` | **开环**：速度×时长（纯直行/纯转向内部转闭环） | `linear_mps`, `angular_rps`, `duration_s` | 超阈值 |
 | `car_drive` | **闭环**：走指定距离（odom 反馈 + 净空守卫） | `distance_m`(±), `linear_mps` | 超阈值 |
 | `car_turn` | **闭环**：转指定角度 | `angle_deg`(±), `angular_rps` | 超阈值 |
@@ -382,7 +382,9 @@ ros/fusion_capture.py  抓一帧：/image_raw/compressed + /scan + /camera_info 
   换安装位置/重新装相机后需要重新跑这个测试；注意同时存在的 URDF `base_link->camera_link`
   与 `base_footprint->camera_link` 有 6.8 cm 高度差，本次采用 `base_to_camera` 的
   `base_footprint->camera_link`（0.0767 m）。
-- 本次只做**测试与验证**，尚未把叠加图作为 `car_look` 的第三张图返回给模型。
+- **已接入真实工具**：`car_look(what="both")`（默认）现在返回三张图——相机前视、雷达俯视、
+  相机-雷达融合图；`front`/`lidar` 仍只返回对应的一张。融合图仅在标定/扫频/TF 都可用时附加，
+  否则自动退化为前两张并在摘要注明。
 
 ## LLM 解耦：换厂商只加一个文件
 
@@ -592,7 +594,7 @@ SSE 是长连接，uvicorn 优雅退出会一直等它断。现在收到 SIGTERM
 ## 测试
 
 ```bash
-python3 -m pytest tests/ -q      # 90 个用例，不联网、不花钱、不需要车
+python3 -m pytest tests/ -q      # 91 个用例，不联网、不花钱、不需要车
 ```
 
 | 文件 | 覆盖 |

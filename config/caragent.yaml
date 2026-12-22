@@ -24,6 +24,7 @@ ros:
   image: /image_raw/compressed
   image_is_compressed: true
   camera_info: /camera_info
+  tf_static: /tf_static
   lidar: /scan
   odom: /odom
   cmd_raw: /cmd_vel_raw   # 桥接输出（= agent 的"意图"）

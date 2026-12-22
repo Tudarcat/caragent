@@ -29,6 +29,7 @@ ros_run_tty python3 "$REPO_ROOT/ros/ros_bridge.py" \
   $COMPRESSED \
   --scan-topic "$(cfg_get ros.lidar)" \
   --camera-info-topic "$(cfg_get ros.camera_info)" \
+  --tf-static-topic "$(cfg_get ros.tf_static)" \
   --corridor-half-width "$(cfg_get robot.path_half_width_m)" \
   --odom-topic "$(cfg_get ros.odom)" \
   --cmd-topic "$CMD_TOPIC" \

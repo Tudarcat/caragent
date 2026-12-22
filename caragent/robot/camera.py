@@ -181,6 +181,10 @@ class Undistorter:
         return self._calib is not None
 
     @property
+    def calibration(self) -> CameraCalib | None:
+        return self._calib
+
+    @property
     def meta(self) -> dict:
         return dict(self._meta)
 

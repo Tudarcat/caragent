@@ -36,8 +36,9 @@ class Bridge:
         from geometry_msgs.msg import Twist
         from nav_msgs.msg import Odometry
         from rclpy.node import Node
-        from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+        from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
         from sensor_msgs.msg import CameraInfo, CompressedImage, Image, LaserScan
+        from tf2_msgs.msg import TFMessage
 
         self.rclpy = rclpy
         self.Node = Node
@@ -57,6 +58,7 @@ class Bridge:
 
         self.camera: dict | None = None
         self.camera_t = 0.0
+        self.tf_static: dict[tuple[str, str], dict] = {}
         self.img_bytes: bytes | None = None
         self.img_t = 0.0
         self.scan: dict | None = None
@@ -86,6 +88,10 @@ class Bridge:
 
         cam_qos = QoSProfile(depth=1, reliability=_Rel.RELIABLE, history=HistoryPolicy.KEEP_LAST)
         node.create_subscription(CameraInfo, args.camera_info_topic, self._on_camera_info, cam_qos)
+        # 静态 TF（相机/雷达外参）：TRANSIENT_LOCAL 才能收到历史发布
+        tf_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
+                            durability=DurabilityPolicy.TRANSIENT_LOCAL, history=HistoryPolicy.KEEP_LAST)
+        node.create_subscription(TFMessage, args.tf_static_topic, self._on_tf_static, tf_qos)
         node.create_subscription(Odometry, args.odom_topic, self._on_odom, 10)
         node.create_subscription(Twist, args.cmd_topic, self._on_cmd, 10)
 
@@ -116,6 +122,16 @@ class Bridge:
                 f"camera_info: {msg.width}x{msg.height} {msg.distortion_model} "
                 f"fx={msg.k[0]:.1f} fy={msg.k[4]:.1f}"
             )
+
+    def _on_tf_static(self, msg) -> None:  # noqa: ANN001
+        for t in msg.transforms:
+            # (parent, child) 作键，保留 URDF 与 base_to_* 的重复/冲突项，由上层按最短路径选
+            self.tf_static[(t.header.frame_id, t.child_frame_id)] = {
+                "parent": t.header.frame_id,
+                "child": t.child_frame_id,
+                "translation": [t.transform.translation.x, t.transform.translation.y, t.transform.translation.z],
+                "rotation": [t.transform.rotation.x, t.transform.rotation.y, t.transform.rotation.z, t.transform.rotation.w],
+            }
 
     def _on_compressed(self, msg) -> None:  # noqa: ANN001
         self.img_bytes = bytes(msg.data)
@@ -267,6 +283,7 @@ class Bridge:
             "image_age_s": round(image_age, 3) if image_age is not None else None,
             "scan": self.scan,
             "camera": self.camera,
+            "tf_static": list(getattr(self, "tf_static", {}).values()),
             "v": self.v,
             "w": self.w,
             "pose": {
@@ -343,6 +360,7 @@ def main() -> int:
     ap.add_argument("--compressed", action="store_true", default=None)
     ap.add_argument("--scan-topic", default="/scan")
     ap.add_argument("--camera-info-topic", default="/camera_info")
+    ap.add_argument("--tf-static-topic", default="/tf_static")
     ap.add_argument("--corridor-half-width", type=float, default=0.22, help="车体走廊半宽 m（车宽/2+余量）")
     ap.add_argument("--odom-topic", default="/odom")
     ap.add_argument("--cmd-topic", default="/cmd_vel")

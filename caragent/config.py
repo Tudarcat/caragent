@@ -186,6 +186,7 @@ class RosConfig(BaseModel):
     image: str = "/image_raw/compressed"
     image_is_compressed: bool = True
     camera_info: str = "/camera_info"
+    tf_static: str = "/tf_static"
     lidar: str = "/scan"
     odom: str = "/odom"
     cmd_raw: str = "/cmd_vel_raw"

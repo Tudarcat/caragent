@@ -47,6 +47,10 @@ class RobotSnapshot:
     path_half_width_m: float = 0.22
     # 12 个固定 30° 扇区 [{deg, m, at, n}, ...]（0°=前，左正）
     sectors: list[dict] = field(default_factory=list)
+    # 以下仅供相机-雷达融合工具使用，不进 describe() / 不发给 LLM 文本
+    scan: dict | None = None
+    camera_calib: object | None = None
+    tf_static: list[dict] = field(default_factory=list)
     # 图像（JPEG 字节，直接能塞给 LLM）
     image_jpeg: bytes | None = None
     # 雷达俯视图（可选，vision.include_lidar 打开时才有）

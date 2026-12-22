@@ -408,3 +408,44 @@ async def test_car_state_reports_sectors_and_corridor(tools, ctx):
     assert "+25°" in r.summary
     assert r.detail["path"]["front_m"] == 4.43
     assert len(r.detail["sectors"]) == 2
+
+
+async def test_car_look_both_includes_fused_image(tools, ctx):
+    """are both 默认要包含第三张融合图（激光点+车体宽度边界）。"""
+    import io
+    import math
+
+    import yaml
+    from PIL import Image
+
+    from caragent.robot.camera import CameraCalib
+
+    link = ctx.robot
+    orig = link.snapshot
+    cal = CameraCalib.from_mapping(yaml.safe_load(open("config/camera.yaml", encoding="utf-8")))
+    buf = io.BytesIO()
+    Image.new("RGB", (cal.width, cal.height), (120, 120, 120)).save(buf, format="JPEG", quality=85)
+    image = buf.getvalue()
+    scan = {"ranges": [2.0] * 360, "angle_min": -math.pi, "angle_increment": 2 * math.pi / 360}
+    tf = [
+        {"parent": "base_footprint", "child": "laser", "translation": [0.0316, 0.0, 0.0929], "rotation": [0, 0, 0, 1]},
+        {"parent": "base_footprint", "child": "camera_link", "translation": [0.107, 0.0, 0.0767], "rotation": [0, 0, 0, 1]},
+    ]
+
+    async def fake():
+        s = await orig()
+        s.image_jpeg = image
+        s.scan = scan
+        s.camera_calib = cal
+        s.tf_static = tf
+        return s
+
+    link.snapshot = fake
+    try:
+        r = await tools["car_look"].ainvoke({})
+    finally:
+        link.snapshot = orig
+    assert r.ok, r.summary
+    assert len(r.images) == 3, r.summary
+    assert "融合图" in r.summary
+    assert r.detail["fusion"] is not None
