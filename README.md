@@ -63,6 +63,7 @@ export PY=/path/to/your/venv/bin/python      # 方式一：环境变量
 | `scripts/run_shaper.sh` | 单独起限幅/雷达急停/看门狗（`ros/cmd_shaper.py`） |
 | `scripts/install_deps.sh` | 容器里装 numpy / pyzmq |
 | `scripts/camera_calib.sh` | 读 `/camera_info`（内参+畸变）写成 `config/camera.yaml` |
+| `scripts/fusion_test.sh` | 相机+雷达融合测试：抓一帧 → 投影 → `docs/fusion-test.jpg` |
 | `tools/status.py` | `curl -s localhost:8850/api/status \| python3 tools/status.py` |
 
 日志都在 `~/.cache/caragent/`（`bridge.log` / `shaper.log` / `agent.log`）。
@@ -74,19 +75,20 @@ caragent/
 ├── caragent/             Python 包（agent 本体）
 │   ├── agent/            LangGraph 状态机 + 系统提示词
 │   ├── tools/            8 个车控工具（闭环伺服、安全闸门、确认）
-│   ├── robot/            连接层：fake 仿真 / zmq 真车 + 雷达渲染 + 相机去畸变
+│   ├── robot/            连接层：fake 仿真 / zmq 真车 + 雷达渲染 + 相机去畸变 + 融合投影
 │   ├── llm/              provider 抽象（deepseek / openai_compatible / fake）
 │   └── web/              FastAPI + 前端（static/）
 ├── ros/
 │   ├── ros_bridge.py     ROS2 ⇄ ZMQ（容器内跑，rclpy；转发 image/scan/odom/camera_info）
 │   ├── camera_info_dump.py 读取 /camera_info 写 config/camera.yaml
+│   ├── fusion_capture.py  一次性抓相机帧/雷达/camera_info/tf_static
 │   └── cmd_shaper.py     限幅 + 加速度 + 前后雷达急停 + 看门狗
 ├── scripts/              car.sh / up.sh / down.sh / run_*.sh / _ros.sh
 ├── tools/                status.py、robot_cleanup.sh
 ├── config/
 │   ├── caragent.yaml     唯一配置源（话题、端口、限幅、阈值、伺服参数、推理强度）
 │   └── camera.yaml       相机标定（由 /camera_info 读出；实时读取失败时兜底）
-└── tests/                86 个测试，不联网不花钱不需要车
+└── tests/                89 个测试，不联网不花钱不需要车
 ```
 
 > `ros/` 与 `scripts/` 里的连接/桥接逻辑为本项目自包含实现，只保留 agent 真正用到的部分；
@@ -331,6 +333,49 @@ ros/ros_bridge.py 订阅 /camera_info
 
 ---
 
+## 相机-雷达融合测试
+
+```bash
+PY=/home/ydwu/ml/ml_venv_uv/bin/python ./scripts/fusion_test.sh
+# 输出 docs/fusion-test.jpg + 统计
+```
+
+数据流：
+
+```
+ros/fusion_capture.py  抓一帧：/image_raw/compressed + /scan + /camera_info + /tf_static
+        └─ caragent/robot/fusion.py
+              ├─ lookup_transform(base_footprint → laser / camera_link)
+              ├─ 2D 激光点 → base_footprint → camera_link → optical frame
+              ├─ getOptimalNewCameraMatrix(alpha=0)（与去畸变后的图同一 K')
+              └─ 投影 + 按距离着色 + 画点
+```
+
+当前车外参（来自 `/tf_static`，`base_to_laser` / `base_to_camera`）：
+
+| frame | xyz (m) | yaw |
+|---|---|---|
+| `base_footprint -> laser` | 0.03163, 0.00009, 0.09292 | 0 |
+| `base_footprint -> camera_link` | 0.10709, 0.00032, 0.0767 | 0 |
+
+融合实测（车静止）：475 个有效点，**122 个落在 640×480 画面内**，最近画面内点
+**0.87 m @ -36°**。
+
+![相机-雷达融合](docs/fusion-test.jpg)
+
+### 怎么读这张图 / 已知限制
+
+- 激光点**按 2D 雷达扫描平面**投影，因此都会落在一条约水平的线上（雷达高度 ≈ 0.093 m，
+  相机高度 ≈ 0.077 m）；这不是投影错，而是 2D 雷达只有一层。
+- 颜色只是距离：橙红 <1.5 m、琥珀 1.5–3 m、蓝 >3 m；用来核对**左右方位和距离**是否与
+  画面里的物体对得上（例如 -36°/0.87 m 落在画面右侧的墙面/椅腿附近）。
+- 相机 FOV 只有 87°（±43.5°），雷达 360°；超出 FOV 的点不会出现在叠加图中，仍可在 BEV 看到。
+- 外参来自 `/tf_static` 的 `base_to_laser` / `base_to_camera`（本车 `robot_model.yaml`）。
+  换安装位置/重新装相机后需要重新跑这个测试；注意同时存在的 URDF `base_link->camera_link`
+  与 `base_footprint->camera_link` 有 6.8 cm 高度差，本次采用 `base_to_camera` 的
+  `base_footprint->camera_link`（0.0767 m）。
+- 本次只做**测试与验证**，尚未把叠加图作为 `car_look` 的第三张图返回给模型。
+
 ## LLM 解耦：换厂商只加一个文件
 
 ```
@@ -539,7 +584,7 @@ SSE 是长连接，uvicorn 优雅退出会一直等它断。现在收到 SIGTERM
 ## 测试
 
 ```bash
-python3 -m pytest tests/ -q      # 86 个用例，不联网、不花钱、不需要车
+python3 -m pytest tests/ -q      # 89 个用例，不联网、不花钱、不需要车
 ```
 
 | 文件 | 覆盖 |
@@ -552,6 +597,7 @@ python3 -m pytest tests/ -q      # 86 个用例，不联网、不花钱、不需
 | `test_camera.py` | 相机标定读取、FOV 计算、去畸变尺寸/元信息、禁用/坏图兜底 |
 | `test_ros_bridge.py` | 相机过期时仍发布雷达/里程计、无雷达时不发、12 扇区/走廊净空 |
 | `test_zmq_link.py` | obs→快照：四向净空 + 方位、12 扇区、走廊净空由桥接透传 |
+| `test_fusion.py` | 静态外参查找、左右/中心投影符号、叠加图渲染 |
 | `test_zmq_link.py` | obs→快照：四向净空、camera_info 去畸变、后备标定文件、关闭去畸变 |
 
 仿真底盘可以调成真车那样"肉"来复现问题：
