@@ -340,3 +340,71 @@ async def test_servo_aborts_on_odom_jump(tmp_path):
     await link.close()
     assert r.ok is False
     assert "跳变" in (r.reason or "") + r.summary
+
+
+async def test_car_drive_uses_corridor_not_wide_cone(tools, ctx):
+    """宽锥角 front 被侧前方桌角压小，但车体走廊是通的：不能误拒。"""
+    ctx.tools_cfg.confirm.enabled = False
+    link = ctx.robot
+    orig = link.snapshot
+
+    async def fake():
+        s = await orig()
+        s.front_m = 0.5          # 侧前方桌角造成的宽锥角最近点
+        s.path_front_m = 5.0     # 车体实际走廊是通的
+        return s
+
+    link.snapshot = fake
+    try:
+        r = await tools["car_drive"].ainvoke({"distance_m": 0.3, "linear_mps": 0.1, "reason": "走廊测试"})
+    finally:
+        link.snapshot = orig
+    assert r.ok, r.summary
+
+
+async def test_car_drive_refuses_blocked_corridor(tools, ctx):
+    """走廊净空低于安全线时必须拒绝（即使宽锥角看着很远）。"""
+    ctx.tools_cfg.confirm.enabled = False
+    link = ctx.robot
+    orig = link.snapshot
+
+    async def fake():
+        s = await orig()
+        s.front_m = 5.0
+        s.path_front_m = 0.1
+        return s
+
+    link.snapshot = fake
+    try:
+        r = await tools["car_drive"].ainvoke({"distance_m": 0.3, "linear_mps": 0.1, "reason": "走廊阻塞"})
+    finally:
+        link.snapshot = orig
+    assert not r.ok and "走廊" in r.summary
+
+
+async def test_car_state_reports_sectors_and_corridor(tools, ctx):
+    link = ctx.robot
+    orig = link.snapshot
+
+    async def fake():
+        s = await orig()
+        s.front_m = 1.22
+        s.front_at_deg = 25.3
+        s.path_front_m = 4.43
+        s.path_rear_m = 5.0
+        s.path_half_width_m = 0.22
+        s.sectors = [
+            {"deg": 0, "m": 4.43, "at": 0.0, "n": 45},
+            {"deg": -30, "m": 0.87, "at": -36.0, "n": 45},
+        ]
+        return s
+
+    link.snapshot = fake
+    try:
+        r = await tools["car_state"].ainvoke({})
+    finally:
+        link.snapshot = orig
+    assert "走廊" in r.summary and "扇区" in r.summary
+    assert "+25°" in r.summary
+    assert r.detail["path"]["front_m"] == 4.43
+    assert len(r.detail["sectors"]) == 2

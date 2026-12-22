@@ -180,6 +180,8 @@ class FakeLink(RobotLink):
         async with self._lock:
             ranges, ang_min, inc = self._scan()
             img = self._render_view()
+            front = self._cast(self.yaw)
+            rear = self._cast(self.yaw + math.pi)
             return RobotSnapshot(
                 t=now(),
                 v=self.v,
@@ -187,10 +189,18 @@ class FakeLink(RobotLink):
                 x=self.x,
                 y=self.y,
                 yaw=self.yaw,
-                front_m=self._cast(self.yaw),
+                front_m=front,
                 left_m=self._cast(self.yaw + math.pi / 2),
                 right_m=self._cast(self.yaw - math.pi / 2),
-                rear_m=self._cast(self.yaw + math.pi),
+                rear_m=rear,
+                front_at_deg=0.0,
+                left_at_deg=90.0,
+                right_at_deg=-90.0,
+                rear_at_deg=180.0,
+                # 仿真没有完整的走廊分析：用前/后值近似，保证控制逻辑与真车同构
+                path_front_m=front,
+                path_rear_m=rear,
+                path_half_width_m=float(getattr(self.cfg, "path_half_width_m", 0.22)),
                 image_jpeg=jpeg_from_bgr(img, quality=80),
                 lidar_jpeg=jpeg_from_bgr(
                     render_polar(ranges, ang_min, inc), quality=80

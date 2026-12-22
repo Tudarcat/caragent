@@ -87,3 +87,39 @@ def test_waits_for_lidar_but_not_for_image():
     b.scan = None
     b._tick_publish()
     assert not b.pub.frames, "没有雷达时不应该发布（安全数据缺失）"
+
+
+def test_clearance_sectors_and_corridor():
+    """12 个 30° 扇区无盲缝；走廊净空按车宽算，不被侧前方桌角误伤。"""
+    import math
+
+    import pytest
+
+    b = Bridge.__new__(Bridge)
+    b.args = SimpleNamespace(corridor_half_width=0.22)
+    n = 720
+    amin, inc = -math.pi, 2 * math.pi / n
+    r = np.full(n, 8.0, dtype=np.float32)
+    def put(deg: float, dist: float) -> None:
+        idx = int(round(((math.radians(deg) - amin) % (2 * math.pi)) / inc)) % n
+        r[idx] = dist
+    put(0.0, 4.43)       # 正前方开阔
+    put(-36.0, 0.87)     # 落在 front 锥角外侧
+    put(52.7, 0.89)      # 落在 front 锥角外侧
+    put(90.0, 1.27)
+    put(-60.0, 1.10)
+    put(180.0, 2.26)
+    b.scan = {"ranges": r, "angle_min": amin, "angle_increment": inc}
+
+    c = b._clearance()
+    assert len(c["sectors"]) == 12
+    sec = {s["deg"]: s for s in c["sectors"]}
+    assert sec[-30]["m"] == pytest.approx(0.87, abs=0.03)
+    assert sec[60]["m"] == pytest.approx(0.89, abs=0.03)
+    # 两个最近点都在 ±30° 之外，所以宽锥角 front 仍是 4.43；它们只在扇区里
+    assert c["front"] == pytest.approx(4.43, abs=0.05)
+    # 走廊（|y|<=0.22）不被 -36°/+52.7° 的侧前方障碍挡住
+    assert c["corridor"]["front_m"] == pytest.approx(4.43, abs=0.05)
+    assert c["corridor"]["half_width_m"] == 0.22
+    assert c["front_at_deg"] is not None
+    assert "front_at_deg" in c

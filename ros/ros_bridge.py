@@ -169,10 +169,15 @@ class Bridge:
         self.w_cmd = float(msg.angular.z)
 
     def _clearance(self) -> dict:
-        """正前/左/右/正后四个锥角内的最近距离（米）。给 agent 判断空间用。
+        """四向净空 + 12 扇区 + 前/后走廊净空。
 
-        都是"该扇形内最近回波"，不是"路径是否可通"——所以偏保守。
-        rear 是后加的：倒车以前没有任何净空数据。
+        返回：
+          front/left/right/rear  —— 四个锥角内的最近回波（米）+ *_at_deg 方位
+          sectors               —— 12 个 30° 固定扇区（0°=车头，正=左，无盲缝），
+                                   每项 {deg, m, at, n}：最近距离/方位/点数
+          corridor              —— 按车体半宽算的"前向/后向走廊"净空；这才是
+                                   "能不能直着走"的依据（宽锥角不是）
+        角度约定：车头=0°，正=左，负=右。
         """
         sc = self.scan
         if not sc:
@@ -180,21 +185,65 @@ class Bridge:
         r = sc["ranges"]
         if len(r) == 0:
             return {}
-        import math
-
         ang = sc["angle_min"] + np.arange(len(r), dtype=np.float32) * sc["angle_increment"]
-        out = {}
+        valid = np.isfinite(r) & (r > 0.05)
+        deg = np.degrees(ang)
+
+        def nearest(mask):
+            idx = np.flatnonzero(mask & valid)
+            if idx.size == 0:
+                return None, None
+            j = idx[int(np.argmin(r[idx]))]
+            return float(r[j]), float(deg[j])
+
+        out: dict = {}
         for name, center, half in (
             ("front", 0.0, 30.0),
-            ("left", math.pi / 2, 35.0),
-            ("right", -math.pi / 2, 35.0),
-            ("rear", math.pi, 35.0),
+            ("left", 90.0, 35.0),
+            ("right", -90.0, 35.0),
+            ("rear", 180.0, 35.0),
         ):
-            diff = (ang - center + math.pi) % (2 * math.pi) - math.pi
-            sel = np.abs(diff) <= math.radians(half)
-            vals = r[sel]
-            vals = vals[np.isfinite(vals) & (vals > 0.05)]
-            out[name] = float(vals.min()) if vals.size else None
+            diff = (deg - center + 180.0) % 360.0 - 180.0
+            dist, at = nearest(np.abs(diff) <= half)
+            out[name] = dist
+            out[f"{name}_at_deg"] = at
+
+        # 12 个固定 30° 扇区，中心 0°,30°,...,180°,-150°,...,-30°；无盲缝
+        sectors = []
+        for center in (0.0, 30.0, 60.0, 90.0, 120.0, 150.0, 180.0, -150.0, -120.0, -90.0, -60.0, -30.0):
+            diff = (deg - center + 180.0) % 360.0 - 180.0
+            idx = np.flatnonzero((np.abs(diff) <= 15.0) & valid)
+            if idx.size:
+                j = idx[int(np.argmin(r[idx]))]
+                sectors.append({"deg": int(center), "m": round(float(r[j]), 2), "at": round(float(deg[j]), 1), "n": int(idx.size)})
+            else:
+                sectors.append({"deg": int(center), "m": None, "at": None, "n": 0})
+        out["sectors"] = sectors
+
+        # 车体宽度走廊：|y| <= half_width，前 x>0、后 x<0 的最小 |x|
+        half = float(getattr(self.args, "corridor_half_width", 0.22))
+        x = r.astype(np.float64) * np.cos(ang)
+        y = r.astype(np.float64) * np.sin(ang)
+
+        def corridor(rear: bool):
+            band = np.abs(y) <= half
+            mask = band & valid & ((x < 0) if rear else (x > 0))
+            idx = np.flatnonzero(mask)
+            if idx.size == 0:
+                return None, None
+            vals = np.abs(x[idx]) if rear else x[idx]
+            j = idx[int(np.argmin(vals))]
+            return float(abs(x[j])), float(deg[j])
+
+        fdist, fat = corridor(False)
+        rdist, rat = corridor(True)
+        out["corridor"] = {
+            "half_width_m": round(half, 2),
+            "front_m": round(fdist, 2) if fdist is not None else None,
+            "front_at_deg": round(fat, 1) if fat is not None else None,
+            "rear_m": round(rdist, 2) if rdist is not None else None,
+            "rear_at_deg": round(rat, 1) if rat is not None else None,
+        }
         return out
 
     # ---- ZMQ ------------------------------------------------------
@@ -294,6 +343,7 @@ def main() -> int:
     ap.add_argument("--compressed", action="store_true", default=None)
     ap.add_argument("--scan-topic", default="/scan")
     ap.add_argument("--camera-info-topic", default="/camera_info")
+    ap.add_argument("--corridor-half-width", type=float, default=0.22, help="车体走廊半宽 m（车宽/2+余量）")
     ap.add_argument("--odom-topic", default="/odom")
     ap.add_argument("--cmd-topic", default="/cmd_vel")
     ap.add_argument("--out-topic", default="/cmd_vel_raw")

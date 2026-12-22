@@ -35,6 +35,18 @@ class RobotSnapshot:
     left_m: float = math.inf
     right_m: float = math.inf
     rear_m: float = math.inf
+    # 最近点方位角（度，车头=0，左正右负；None=无数据）
+    front_at_deg: float | None = None
+    left_at_deg: float | None = None
+    right_at_deg: float | None = None
+    rear_at_deg: float | None = None
+    # 车体宽度走廊净空：None=链路没有提供（回退到 front_m/rear_m）；
+    # inf=走廊内没有回波（大于量程，可通行）
+    path_front_m: float | None = None
+    path_rear_m: float | None = None
+    path_half_width_m: float = 0.22
+    # 12 个固定 30° 扇区 [{deg, m, at, n}, ...]（0°=前，左正）
+    sectors: list[dict] = field(default_factory=list)
     # 图像（JPEG 字节，直接能塞给 LLM）
     image_jpeg: bytes | None = None
     # 雷达俯视图（可选，vision.include_lidar 打开时才有）
@@ -59,6 +71,24 @@ class RobotSnapshot:
             },
             "stale": self.stale,
         }
+        if any(
+            x is not None
+            for x in (self.front_at_deg, self.left_at_deg, self.right_at_deg, self.rear_at_deg)
+        ):
+            d["clearance_at_deg"] = {
+                "front": _round_angle(self.front_at_deg),
+                "left": _round_angle(self.left_at_deg),
+                "right": _round_angle(self.right_at_deg),
+                "rear": _round_angle(self.rear_at_deg),
+            }
+        if self.path_front_m is not None or self.path_rear_m is not None:
+            d["path"] = {
+                "half_width_m": round(self.path_half_width_m, 2),
+                "front_m": _round(self.path_front_m) if self.path_front_m is not None else None,
+                "rear_m": _round(self.path_rear_m) if self.path_rear_m is not None else None,
+            }
+        if self.sectors:
+            d["sectors"] = self.sectors
         cam = (self.extra or {}).get("camera")
         if cam:
             d["camera"] = cam
@@ -70,6 +100,12 @@ class RobotSnapshot:
 
 def _round(v: float, nd: int = 2) -> float | None:
     if not math.isfinite(v):
+        return None
+    return round(v, nd)
+
+
+def _round_angle(v: float | None, nd: int = 1) -> float | None:
+    if v is None or not math.isfinite(v):
         return None
     return round(v, nd)
 

@@ -217,15 +217,25 @@ function renderTelemetry(s) {
   const front = s.clearance_m?.front;
   const left = s.clearance_m?.left;
   const right = s.clearance_m?.right;
+  // 前向走廊（path.front_m）才是“能否直行”的判据；宽锥角 front 保留作参考
+  const path = s.path || {};
+  const hasPath = Object.prototype.hasOwnProperty.call(path, "front_m");
+  const frontGap = hasPath ? (path.front_m == null ? Infinity : path.front_m) : front;
 
   setCell("v-speed", v.toFixed(2));
   setCell("v-wspeed", w.toFixed(2));
   setCell("v-pos", `${s.pose_m.x.toFixed(2)} ${s.pose_m.y.toFixed(2)}`);
   setCell("v-yaw", s.pose_m.yaw_deg.toFixed(0));
-  setCell("v-front", front == null ? "—" : front.toFixed(2));
+  setCell("v-front", frontGap == null || !Number.isFinite(frontGap) ? "—" : frontGap.toFixed(2));
+  const frontCell = $("tel-front");
+  if (frontCell) {
+    const at = s.clearance_at_deg?.front;
+    frontCell.title = `车体走廊净空；宽锥角最近点 ${front == null ? "—" : front.toFixed(2)} m` +
+      (at != null ? ` @ ${at >= 0 ? "+" : ""}${Math.round(at)}°` : "");
+  }
   setCell("v-sides", `${left == null ? "—" : left.toFixed(1)} / ${right == null ? "—" : right.toFixed(1)}`);
 
-  const cls = clearanceClass(front);
+  const cls = clearanceClass(frontGap);
   const cf = $("tel-front"), cs = $("tel-sides");
   cf.classList.toggle("bad", cls === "bad");
   cf.classList.toggle("warn", cls === "warn");
@@ -238,11 +248,11 @@ function renderTelemetry(s) {
 
   // HUD
   $("hud-speed").textContent = Math.abs(v).toFixed(2);
-  $("hud-front").textContent = front == null ? "—" : front.toFixed(2);
+  $("hud-front").textContent = frontGap == null || !Number.isFinite(frontGap) ? "—" : frontGap.toFixed(2);
   $("hud-left").textContent = left == null ? "—" : left.toFixed(1);
   $("hud-right").textContent = right == null ? "—" : right.toFixed(1);
   const bar = $("hud-bar");
-  bar.style.width = `${front == null ? 100 : Math.max(0, Math.min(100, (front / 2) * 100))}%`;
+  bar.style.width = `${frontGap == null || !Number.isFinite(frontGap) ? 100 : Math.max(0, Math.min(100, (frontGap / 2) * 100))}%`;
   bar.className = cls;
   // 阈值线位置：stop / 2m 满量程
   $("hud-thresh").style.left = `${(state.stopFront / 2) * 100}%`;

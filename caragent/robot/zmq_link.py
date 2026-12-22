@@ -148,6 +148,21 @@ class ZMQLink(RobotLink):
             v = clr.get(name)
             return math.inf if v is None else float(v)
 
+        def _opt_float(name) -> float | None:
+            v = clr.get(name)
+            return None if v is None else float(v)
+
+        # 走廊净空：桥接总会给 corridor 字典；老桥接没有时保持 None，由工具回退到 front/rear
+        cor = clr.get("corridor")
+        path_front: float | None = None
+        path_rear: float | None = None
+        path_half = 0.22
+        if isinstance(cor, dict):
+            path_half = float(cor.get("half_width_m", path_half))
+            # 走廊内没有回波 = 超过量程、可通行 → inf
+            path_front = math.inf if cor.get("front_m") is None else float(cor["front_m"])
+            path_rear = math.inf if cor.get("rear_m") is None else float(cor["rear_m"])
+
         lidar_jpeg = None
         ranges = scan.get("ranges")
         if ranges is not None and len(ranges) > 0:
@@ -176,6 +191,7 @@ class ZMQLink(RobotLink):
                         "right": clr.get("right", _cone(-90.0)),
                         "rear": clr.get("rear", _cone(180.0)),
                     },
+                    path=clr.get("corridor"),
                 )
                 lidar_jpeg = _jpeg_rgb(img, quality=80)
             else:
@@ -205,6 +221,14 @@ class ZMQLink(RobotLink):
             left_m=_clr("left"),
             right_m=_clr("right"),
             rear_m=_clr("rear"),
+            front_at_deg=_opt_float("front_at_deg"),
+            left_at_deg=_opt_float("left_at_deg"),
+            right_at_deg=_opt_float("right_at_deg"),
+            rear_at_deg=_opt_float("rear_at_deg"),
+            path_front_m=path_front,
+            path_rear_m=path_rear,
+            path_half_width_m=path_half,
+            sectors=list(clr.get("sectors") or []),
             image_jpeg=img_out,
             lidar_jpeg=lidar_jpeg,
             stale=stale,

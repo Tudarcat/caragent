@@ -94,6 +94,7 @@ def render_bev(
     slow_m: float = 0.6,
     min_range: float = 0.10,
     stats: dict | None = None,
+    path: dict | None = None,
 ) -> np.ndarray:
     """返回 (size, size, 3) uint8 RGB 的俯视散点图。
 
@@ -177,6 +178,15 @@ def render_bev(
         yy = cy - m * scale
         label(f"{m}m", cx + 15, yy, f=small, anchor="lm")
     label(f"R={range_m:g}m", size - 6, size - 8, f=small, anchor="rs")
+
+    # 车体走廊净空（前/后）——和四向锥角数字分开标，避免把侧前方桌角当成正前方
+    if path:
+        def fmtp(x):
+            return "---" if x is None else f"{x:.2f}"
+        label(
+            f"PATH F {fmtp(path.get('front_m'))} B {fmtp(path.get('rear_m'))}",
+            7, size - 62, f=small, col=_TEXT, anchor="ls",
+        )
 
     # 把三向净空直接写成数字：模型读字比量像素可靠得多（实测它会左右判反）
     if stats:

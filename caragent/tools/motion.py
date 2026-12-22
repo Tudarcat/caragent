@@ -81,6 +81,12 @@ async def _hold(ctx: ToolContext, v: float, w: float, duration_s: float) -> tupl
     return time.monotonic() - t0, stopped
 
 
+def _path_gap(snap, rear: bool = False) -> float:
+    """车体宽度走廊净空；旧链路/仿真没有 corridor 时回退到四向净空。"""
+    v = getattr(snap, "path_rear_m" if rear else "path_front_m", None)
+    return float(v) if v is not None else float(snap.rear_m if rear else snap.front_m)
+
+
 class MotionTools:
     def __init__(self, ctx: ToolContext) -> None:
         self.ctx = ctx
@@ -161,35 +167,43 @@ class MotionTools:
         h0 = s0.yaw
         front = s0.front_m
         rear = s0.rear_m
-        # 只拦"现在就顶在障碍前"的情况；能走多远由行驶中的守卫决定
-        if sign > 0 and front < self.dcfg.stop_front_m:
+        path_front = _path_gap(s0, rear=False)
+        path_rear = _path_gap(s0, rear=True)
+        # 判据用"车体宽度走廊"而不是 ±30° 宽锥角：侧前方的桌角不会误判成正前方被堵
+        if sign > 0 and path_front < self.dcfg.stop_front_m:
             return ToolResult(
                 False,
-                f"未执行：前方净空 {front:.2f} m 已低于安全线 {self.dcfg.stop_front_m:.2f} m",
-                {"ok": False, "front_m": front},
-                reason=f"正前方太近（{front:.2f} m）",
+                f"未执行：前方走廊净空 {path_front:.2f} m 已低于安全线 {self.dcfg.stop_front_m:.2f} m"
+                f"（宽锥角最近点 {front:.2f} m）",
+                {"ok": False, "path_front_m": path_front, "front_m": front},
+                reason=f"前方走廊太近（{path_front:.2f} m）",
             )
-        if sign < 0 and rear < self.dcfg.stop_rear_m:
+        if sign < 0 and path_rear < self.dcfg.stop_rear_m:
             return ToolResult(
                 False,
-                f"未执行：后方净空 {rear:.2f} m 已低于安全线 {self.dcfg.stop_rear_m:.2f} m",
-                {"ok": False, "rear_m": rear},
-                reason=f"正后方太近（{rear:.2f} m）",
+                f"未执行：后方走廊净空 {path_rear:.2f} m 已低于安全线 {self.dcfg.stop_rear_m:.2f} m"
+                f"（宽锥角最近点 {rear:.2f} m）",
+                {"ok": False, "path_rear_m": path_rear, "rear_m": rear},
+                reason=f"后方走廊太近（{path_rear:.2f} m）",
             )
 
         def measure(s):
             dx, dy = s.x - s0.x, s.y - s0.y
             return sign * (math.cos(h0) * dx + math.sin(h0) * dy)
 
-        # 前方净空紧张时把速度再压一档
-        if sign > 0 and front < self.dcfg.slow_front_m:
+        # 走廊净空紧张时把速度再压一档（同样不用宽锥角）
+        if sign > 0 and path_front < self.dcfg.slow_front_m:
             speed = min(speed, self.dcfg.slow_speed_mps)
 
         def guard(s):
-            if sign > 0 and s.front_m < self.dcfg.stop_front_m:
-                return f"前方净空 {s.front_m:.2f} m 触到安全线 {self.dcfg.stop_front_m:.2f} m，已停"
-            if sign < 0 and s.rear_m < self.dcfg.stop_rear_m:
-                return f"后方净空 {s.rear_m:.2f} m 触到安全线 {self.dcfg.stop_rear_m:.2f} m，已停"
+            if sign > 0:
+                gap = _path_gap(s, rear=False)
+                if gap < self.dcfg.stop_front_m:
+                    return f"前方走廊净空 {gap:.2f} m 触到安全线 {self.dcfg.stop_front_m:.2f} m，已停"
+            else:
+                gap = _path_gap(s, rear=True)
+                if gap < self.dcfg.stop_rear_m:
+                    return f"后方走廊净空 {gap:.2f} m 触到安全线 {self.dcfg.stop_rear_m:.2f} m，已停"
             return None
 
         r = await self._servo(

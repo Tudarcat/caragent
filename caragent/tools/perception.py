@@ -14,6 +14,46 @@ from .context import ToolContext
 DEG = 180.0 / math.pi
 
 
+def _fmt_gap(v: float | None) -> str:
+    if v is None:
+        return "—"
+    if not math.isfinite(v):
+        return "无回波"
+    return f"{v:.2f} m"
+
+
+def _bearing(a: float | None) -> str:
+    return "" if a is None else f"@{a:+.0f}°"
+
+
+def _clearance_text(snap) -> str:
+    """把四向净空（带方位）+ 走廊净空 + 12 扇区压成一两行给模型。"""
+    parts = [
+        f"净空 前{_fmt_gap(snap.front_m)}{_bearing(snap.front_at_deg)}",
+        f"后{_fmt_gap(snap.rear_m)}{_bearing(snap.rear_at_deg)}",
+        f"左{_fmt_gap(snap.left_m)}{_bearing(snap.left_at_deg)}",
+        f"右{_fmt_gap(snap.right_m)}{_bearing(snap.right_at_deg)}",
+    ]
+    if snap.path_front_m is not None or snap.path_rear_m is not None:
+        pf = snap.path_front_m if snap.path_front_m is not None else math.inf
+        pr = snap.path_rear_m if snap.path_rear_m is not None else math.inf
+        parts.append(
+            f"走廊(半宽{snap.path_half_width_m:.2f}m) 前{_fmt_gap(pf)} 后{_fmt_gap(pr)}"
+        )
+    if snap.sectors:
+        secs = " ".join(
+            f"{int(sec.get('deg', 0)):+d}°:{_fmt_gap(sec.get('m'))}"
+            for sec in snap.sectors
+        )
+        parts.append(f"扇区(30°,0°=前,左正) {secs}")
+    return "；".join(parts)
+
+
+def _path_gap(snap, rear: bool = False) -> float:
+    v = getattr(snap, "path_rear_m" if rear else "path_front_m", None)
+    return float(v) if v is not None else float(snap.rear_m if rear else snap.front_m)
+
+
 class PerceptionTools:
     def __init__(self, ctx: ToolContext) -> None:
         self.ctx = ctx
@@ -29,28 +69,25 @@ class PerceptionTools:
                 reason="stale",
             )
         d = snap.describe()
-        front = snap.front_m
-        rear = snap.rear_m
         dcfg = self.ctx.tools_cfg.drive
-        if math.isfinite(front):
-            front_txt = f"{front:.2f} m"
-            if front < dcfg.stop_front_m:
-                d["warning"] = f"正前方 <{dcfg.stop_front_m:g}m，不要前进，考虑转向或倒车"
-            elif front < dcfg.slow_front_m:
-                d["warning"] = f"正前方 <{dcfg.slow_front_m:g}m，若前进请用 ≤{dcfg.slow_speed_mps:g} m/s"
-        else:
-            front_txt = "未知"
-        if math.isfinite(rear) and rear < dcfg.stop_rear_m:
+        path_front = _path_gap(snap, rear=False)
+        path_rear = _path_gap(snap, rear=True)
+        # 安全提示看走廊净空（±30° 宽锥角可能是侧前方桌角，会误报）
+        if path_front < dcfg.stop_front_m:
+            d["warning"] = (
+                f"前向走廊净空 <{dcfg.stop_front_m:g}m，不要前进，考虑转向或倒车"
+                f"（宽锥角 front={_fmt_gap(snap.front_m)}{_bearing(snap.front_at_deg)}）"
+            )
+        elif path_front < dcfg.slow_front_m:
+            d["warning"] = f"前向走廊净空 <{dcfg.slow_front_m:g}m，若前进请用 ≤{dcfg.slow_speed_mps:g} m/s"
+        if path_rear < dcfg.stop_rear_m:
             prev = d.get("warning")
-            d["warning"] = (prev + "；" if prev else "") + f"正后方 <{dcfg.stop_rear_m:g}m，不要倒车"
-        rear_txt = f"{rear:.2f} m" if math.isfinite(rear) else "未知"
-        left_txt = f"{snap.left_m:.2f} m" if math.isfinite(snap.left_m) else "未知"
-        right_txt = f"{snap.right_m:.2f} m" if math.isfinite(snap.right_m) else "未知"
+            d["warning"] = (prev + "；" if prev else "") + f"后向走廊净空 <{dcfg.stop_rear_m:g}m，不要倒车"
         d["age_s"] = (snap.extra or {}).get("age_s")
         summary = (
             f"位置({snap.x:+.2f},{snap.y:+.2f})m 朝向{snap.yaw * DEG:+.0f}° "
             f"线速度{snap.v:+.2f}m/s 角速度{snap.w:+.2f}rad/s "
-            f"净空 前{front_txt} 后{rear_txt} 左{left_txt} 右{right_txt}"
+            f"{_clearance_text(snap)}"
         )
         return ToolResult(True, summary, d, reason="ok")
 
@@ -97,22 +134,20 @@ class PerceptionTools:
         if want in ("lidar", "both", "scan") and not snap.lidar_jpeg:
             missing.append("雷达")
 
-        def _m(x: float) -> str:
-            return f"{x:.2f} m" if math.isfinite(x) else "未知"
-
-        clr_txt = (
-            f"净空 前{_m(snap.front_m)} 后{_m(snap.rear_m)} "
-            f"左{_m(snap.left_m)} 右{_m(snap.right_m)}"
-        )
+        clr_txt = _clearance_text(snap)
+        desc = snap.describe()
         detail = {
             "attached": tags,
-            "pose_m": snap.describe().get("pose_m"),
+            "pose_m": desc.get("pose_m"),
             "clearance_m": {
                 "front": round(snap.front_m, 2) if math.isfinite(snap.front_m) else None,
                 "rear": round(snap.rear_m, 2) if math.isfinite(snap.rear_m) else None,
                 "left": round(snap.left_m, 2) if math.isfinite(snap.left_m) else None,
                 "right": round(snap.right_m, 2) if math.isfinite(snap.right_m) else None,
             },
+            "clearance_at_deg": desc.get("clearance_at_deg"),
+            "path": desc.get("path"),
+            "sectors": snap.sectors,
             "camera": cam,
             "age_s": (snap.extra or {}).get("age_s"),
             "reason": reason,

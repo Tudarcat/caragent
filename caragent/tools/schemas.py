@@ -82,7 +82,7 @@ def _drive_args(robot: RobotConfig, lim: LimitsConfig, tol_m: float) -> type[Bas
                 description=(
                     f"沿**当前车头方向**要行驶的距离，单位米。正=前进，负=倒车。"
                     f"单次建议 ≤3.0，上限 ±{lim.drive_max_distance_m:g}。"
-                    f"闭环控制，到位精度约 ±{tol_m * 100:.0f}cm；行驶中会检查前后净空。"
+                    f"闭环控制，到位精度约 ±{tol_m * 100:.0f}cm；行驶中按车体走廊净空(path)检查前后。"
                 ),
             ),
         ),

@@ -29,6 +29,13 @@ def main() -> int:
           f"推理={d.get('reasoning_effort')}  stale={s.get('stale')}  busy={d.get('busy')}")
     print(f"净空     : 前 {num(c.get('front'))} / 左 {num(c.get('left'))} / 右 {num(c.get('right'))}"
           f" / 后 {num(c.get('rear'))} m")
+    ang = s.get("clearance_at_deg") or {}
+    if ang:
+        print("最近点方位: " + "  ".join(f"{k}={v:+.0f}°" for k, v in ang.items() if v is not None))
+    path = s.get("path") or {}
+    if path:
+        print(f"走廊净空 : 前 {num(path.get('front_m'))} / 后 {num(path.get('rear_m'))} m"
+              f" (半宽 {path.get('half_width_m')} m)")
     print(f"位姿     : ({num(p.get('x'))}, {num(p.get('y'))})  yaw {num(p.get('yaw_deg'), 1)}°  "
           f"v {num(v.get('linear_mps'))} m/s  ω {num(v.get('angular_rps'))} rad/s")
     cam = s.get("camera") or {}
