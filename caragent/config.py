@@ -74,6 +74,8 @@ class RobotConfig(BaseModel):
     linear_max: float = 0.30
     angular_max: float = 0.90
     stop_repeat: int = 3
+    # 车体宽度（融合图里画两条地面边界线；按实际车宽改）
+    body_width_m: float = 0.35
     # 前向/后向"走廊"净空的半宽（车体半宽 + 余量）；车宽约 0.35m，取 0.22m
     path_half_width_m: float = 0.22
     zmq: ZMQLinkConfig = Field(default_factory=ZMQLinkConfig)

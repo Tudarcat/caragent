@@ -153,6 +153,46 @@ def project_scan(
     }
 
 
+def ground_guide_polylines(
+    camera: CameraCalib,
+    T_base_camera: np.ndarray,
+    half_width_m: float,
+    *,
+    near_m: float = 0.0,
+    far_m: float = 10.0,
+    samples: int = 200,
+    alpha: float = 0.0,
+) -> dict[str, np.ndarray]:
+    """把车体两侧的地面边界线（base_footprint 的 z=0 平面）投到相机图。
+
+    相机参数/外参完全来自标定：用同一 K_new 与相机位姿把地面直线 y=±half 投影；
+    因此消失点、近大远小都由相机模型决定，不是手工画的两条斜线。
+    返回 {"left": (N,2) 像素..., "right": ...}（点已按深度/有限性过滤）。
+    """
+    import cv2
+
+    K_new, _K = new_camera_matrix(camera, alpha)
+    T_cam_base = np.linalg.inv(T_base_camera)
+    xs = np.linspace(float(near_m), float(far_m), int(samples))
+    out: dict[str, np.ndarray] = {}
+    for name, side in (("left", 1.0), ("right", -1.0)):
+        p_b = np.stack(
+            [xs, np.full_like(xs, side * half_width_m), np.zeros_like(xs), np.ones_like(xs)], axis=1
+        )
+        p_c = (T_cam_base @ p_b.T).T
+        x_o = -p_c[:, 1]
+        y_o = -p_c[:, 2]
+        z_o = p_c[:, 0]
+        ok = z_o > 0.12
+        u = np.full_like(z_o, np.nan)
+        v = np.full_like(z_o, np.nan)
+        u[ok] = K_new[0, 0] * x_o[ok] / z_o[ok] + K_new[0, 2]
+        v[ok] = K_new[1, 1] * y_o[ok] / z_o[ok] + K_new[1, 2]
+        ok &= np.isfinite(u) & np.isfinite(v) & (np.abs(u) < 1e5) & (np.abs(v) < 1e5)
+        out[name] = np.column_stack([u[ok], v[ok]])
+    return out
+
+
 def render_fusion(
     image_bytes: bytes,
     scan: dict,
@@ -164,6 +204,8 @@ def render_fusion(
     input_undistorted: bool = False,
     max_range: float = 6.0,
     quality: int = 85,
+    body_half_width_m: float | None = None,
+    ground_far_m: float = 10.0,
 ) -> tuple[bytes, dict]:
     """在相机图上画激光点（按距离着色）。返回 (JPEG, stats)。"""
     import cv2
@@ -178,6 +220,14 @@ def render_fusion(
     K_new, _ = cv2.getOptimalNewCameraMatrix(K, D, (camera.width, camera.height), float(alpha))
     if not input_undistorted:
         img = cv2.undistort(img, K, D, None, K_new)
+    # 车体宽度的两条地面边界线（由相机内参+外参把 base_footprint z=0 平面上的直线投影）
+    if body_half_width_m is not None and body_half_width_m > 0:
+        guides = ground_guide_polylines(
+            camera, T_base_camera, float(body_half_width_m), far_m=ground_far_m, alpha=alpha
+        )
+        for pts in guides.values():
+            if len(pts) >= 2:
+                cv2.polylines(img, [np.round(pts).astype(np.int32)], False, (0, 255, 0), 2, cv2.LINE_AA)
     proj = project_scan(scan, camera, T_base_laser, T_base_camera, alpha=alpha, max_range=max_range)
     out = img.copy()
     u, v, vis, dist = proj["u"], proj["v"], proj["visible"], proj["distance"]
@@ -204,6 +254,9 @@ def render_fusion(
     # 图例
     cv2.putText(out, "lidar on camera: <1.5m orange, 1.5-3m amber, >3m blue", (8, 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.45, (240, 240, 240), 1, cv2.LINE_AA)
+    if body_half_width_m is not None and body_half_width_m > 0:
+        cv2.putText(out, f"green = car body width {2 * body_half_width_m:.2f} m (ground)", (8, 40),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1, cv2.LINE_AA)
     ok, buf = cv2.imencode(".jpg", out, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
     if not ok:
         raise ValueError("JPEG 编码失败")
@@ -215,5 +268,6 @@ def render_fusion(
         if np.any(vis) else None,
         "width": camera.width,
         "height": camera.height,
+        "body_width_m": round(2 * body_half_width_m, 2) if body_half_width_m else None,
     }
     return buf.tobytes(), stats

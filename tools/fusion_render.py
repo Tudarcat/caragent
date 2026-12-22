@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from caragent.config import load_config  # noqa: E402
 from caragent.robot.camera import CameraCalib  # noqa: E402
 from caragent.robot.fusion import lookup_transform, render_fusion  # noqa: E402
 
@@ -21,6 +22,7 @@ def main() -> int:
     ap.add_argument("--out", default=str(ROOT / "docs" / "fusion-test.jpg"))
     ap.add_argument("--alpha", type=float, default=0.0)
     ap.add_argument("--input-undistorted", action="store_true")
+    ap.add_argument("--body-width-m", type=float, default=None, help="车体宽度（默认取 config.robot.body_width_m）")
     args = ap.parse_args()
 
     bp = Path(args.bundle)
@@ -39,6 +41,9 @@ def main() -> int:
         T_base_camera = lookup_transform(tf, base, cam_frame)
     except LookupError:
         T_base_camera = lookup_transform(tf, base, "camera_link")
+    body_width = args.body_width_m
+    if body_width is None:
+        body_width = load_config().robot.body_width_m
     jpeg, stats = render_fusion(
         image,
         bundle["scan"],
@@ -47,6 +52,7 @@ def main() -> int:
         T_base_camera,
         alpha=args.alpha,
         input_undistorted=args.input_undistorted,
+        body_half_width_m=body_width / 2.0,
     )
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -88,7 +88,7 @@ caragent/
 ├── config/
 │   ├── caragent.yaml     唯一配置源（话题、端口、限幅、阈值、伺服参数、推理强度）
 │   └── camera.yaml       相机标定（由 /camera_info 读出；实时读取失败时兜底）
-└── tests/                89 个测试，不联网不花钱不需要车
+└── tests/                90 个测试，不联网不花钱不需要车
 ```
 
 > `ros/` 与 `scripts/` 里的连接/桥接逻辑为本项目自包含实现，只保留 agent 真正用到的部分；
@@ -348,7 +348,8 @@ ros/fusion_capture.py  抓一帧：/image_raw/compressed + /scan + /camera_info 
               ├─ lookup_transform(base_footprint → laser / camera_link)
               ├─ 2D 激光点 → base_footprint → camera_link → optical frame
               ├─ getOptimalNewCameraMatrix(alpha=0)（与去畸变后的图同一 K')
-              └─ 投影 + 按距离着色 + 画点
+              ├─ 投影 + 按距离着色 + 画点
+              └─ 车体宽度两条地面线（y=±body_width/2, z=0, x=0..10m）→ 投影成绿色边界
 ```
 
 当前车外参（来自 `/tf_static`，`base_to_laser` / `base_to_camera`）：
@@ -358,17 +359,24 @@ ros/fusion_capture.py  抓一帧：/image_raw/compressed + /scan + /camera_info 
 | `base_footprint -> laser` | 0.03163, 0.00009, 0.09292 | 0 |
 | `base_footprint -> camera_link` | 0.10709, 0.00032, 0.0767 | 0 |
 
-融合实测（车静止）：475 个有效点，**122 个落在 640×480 画面内**，最近画面内点
+融合实测（车静止）：474 个有效点，**121 个落在 640×480 画面内**，最近画面内点
 **0.87 m @ -36°**。
 
 ![相机-雷达融合](docs/fusion-test.jpg)
+
+绿色两条线 = **车体宽度（`robot.body_width_m=0.35 m`）的两条地面边界**（`base_footprint` 的
+`z=0` 平面，`y=±0.175 m`，从 `x=0` 延伸到 `x=10 m`）。它们不是手画的斜线：用相机内参
+`K'` 和外参 `T_base_camera` 把地面直线投影得到，所以近大远小、消失点都符合相机模型。
+如果实际车宽不同，改 `config/caragent.yaml` 的 `robot.body_width_m`（或 `--body-width-m`）。
 
 ### 怎么读这张图 / 已知限制
 
 - 激光点**按 2D 雷达扫描平面**投影，因此都会落在一条约水平的线上（雷达高度 ≈ 0.093 m，
   相机高度 ≈ 0.077 m）；这不是投影错，而是 2D 雷达只有一层。
-- 颜色只是距离：橙红 <1.5 m、琥珀 1.5–3 m、蓝 >3 m；用来核对**左右方位和距离**是否与
-  画面里的物体对得上（例如 -36°/0.87 m 落在画面右侧的墙面/椅腿附近）。
+- 绿色边界线落在**地面**上（`z=0`），激光点落在**雷达平面**上（`z≈0.093 m`），所以它们
+  在画面中不一定重合；绿色线用来判断"车体宽度是否在通道内"，激光点用来判断障碍距离/方位。
+- 激光点颜色只是距离：橙红 <1.5 m、琥珀 1.5–3 m、蓝 >3 m；-36°/0.87 m 落在画面右侧的
+  墙面/椅腿附近，用来核对左右方位与距离。
 - 相机 FOV 只有 87°（±43.5°），雷达 360°；超出 FOV 的点不会出现在叠加图中，仍可在 BEV 看到。
 - 外参来自 `/tf_static` 的 `base_to_laser` / `base_to_camera`（本车 `robot_model.yaml`）。
   换安装位置/重新装相机后需要重新跑这个测试；注意同时存在的 URDF `base_link->camera_link`
@@ -584,7 +592,7 @@ SSE 是长连接，uvicorn 优雅退出会一直等它断。现在收到 SIGTERM
 ## 测试
 
 ```bash
-python3 -m pytest tests/ -q      # 89 个用例，不联网、不花钱、不需要车
+python3 -m pytest tests/ -q      # 90 个用例，不联网、不花钱、不需要车
 ```
 
 | 文件 | 覆盖 |
@@ -597,7 +605,7 @@ python3 -m pytest tests/ -q      # 89 个用例，不联网、不花钱、不需
 | `test_camera.py` | 相机标定读取、FOV 计算、去畸变尺寸/元信息、禁用/坏图兜底 |
 | `test_ros_bridge.py` | 相机过期时仍发布雷达/里程计、无雷达时不发、12 扇区/走廊净空 |
 | `test_zmq_link.py` | obs→快照：四向净空 + 方位、12 扇区、走廊净空由桥接透传 |
-| `test_fusion.py` | 静态外参查找、左右/中心投影符号、叠加图渲染 |
+| `test_fusion.py` | 静态外参查找、左右/中心投影符号、车体宽度地面线、叠加图渲染 |
 | `test_zmq_link.py` | obs→快照：四向净空、camera_info 去畸变、后备标定文件、关闭去畸变 |
 
 仿真底盘可以调成真车那样"肉"来复现问题：

@@ -48,6 +48,8 @@ robot:
   angular_max: 1.40
   # 停止指令连发次数（防止丢包）
   stop_repeat: 3
+  # 车体宽度（融合图的地面边界线使用；按实际车宽改）
+  body_width_m: 0.35
   # 前向/后向走廊净空的半宽（车体半宽 + 余量）
   path_half_width_m: 0.22
 

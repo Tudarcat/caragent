@@ -53,7 +53,9 @@ def main() -> int:
 
     def on_tf(msg: TFMessage) -> None:
         for t in msg.transforms:
-            state["tf"][t.child_frame_id] = {
+            # 用 (parent, child) 做键：同一 child 可能同时由 URDF 和 base_to_* 发布
+            # （base_footprint->camera_link 与 base_link->camera_link 不一致），不能互相覆盖。
+            state["tf"][(t.header.frame_id, t.child_frame_id)] = {
                 "parent": t.header.frame_id,
                 "child": t.child_frame_id,
                 "translation": [t.transform.translation.x, t.transform.translation.y, t.transform.translation.z],
@@ -70,8 +72,8 @@ def main() -> int:
             state["img"] is not None
             and state["scan"] is not None
             and state["camera"] is not None
-            and "laser" in state["tf"]
-            and "camera_link" in state["tf"]
+            and any(c == "laser" for _p, c in state["tf"])
+            and any(c == "camera_link" for _p, c in state["tf"])
         )
 
     t0 = time.time()
@@ -79,7 +81,7 @@ def main() -> int:
         rclpy.spin_once(node, timeout_sec=0.1)
     if not ready():
         missing = [k for k, v in (("image", state["img"]), ("scan", state["scan"]), ("camera_info", state["camera"])) if v is None]
-        if "laser" not in state["tf"] or "camera_link" not in state["tf"]:
+        if not any(c == "laser" for _p, c in state["tf"]) or not any(c == "camera_link" for _p, c in state["tf"]):
             missing.append("tf_static(laser/camera_link)")
         print(f"[error] 抓取超时，缺少: {missing}", file=sys.stderr)
         node.destroy_node()
@@ -120,7 +122,7 @@ def main() -> int:
         "tf": list(state["tf"].values()),
     }
     (out_dir / "bundle.json").write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"saved {frame_path} and bundle.json; tf frames={sorted(state['tf'])}")
+    print(f"saved {frame_path} and bundle.json; tf entries={len(state['tf'])}")
     node.destroy_node()
     rclpy.try_shutdown()
     return 0
